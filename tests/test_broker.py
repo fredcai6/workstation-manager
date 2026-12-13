@@ -343,6 +343,19 @@ class TestWantedModel(Tmp):
         self.assertEqual(self.wanted({}, waiting={"qwen": 1}), "qwen")
         self.assertEqual(self.wanted({}, waiting={"qwen": 1, "dory": 1}, loaded="dory"), "dory")
 
+    def test_ocr_fallback_lasts_through_the_request(self):
+        cfg = Config(state_dir=self.cfg.state_dir, default_model="qwen4", models={
+            "dory": config.Model("dory", None, 12500), "qwen4": config.Model("qwen4", None, 30000)},
+            services={"ocr": config.Service("ocr", 8007, 18007, 11000, "ocr", fallback_model="dory")})
+        d = daemon.Daemon(cfg, store=self.store)
+        d.gate.waiting_on[18007] = 1
+        self.assertEqual(d.wanted_model(10_000.0), "dory")
+        d.gate.waiting_on[18007] = 0
+        d.gate.busy_on[18007] = 1
+        self.assertEqual(d.wanted_model(10_000.0), "dory")
+        d.gate.busy_on[18007] = 0
+        self.assertEqual(d.wanted_model(10_000.0), "qwen4")
+
 
 class TestObservePair(Tmp):
     def test_pair_state_opens_the_backend_ports_the_proxy_checks(self):

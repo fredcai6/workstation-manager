@@ -219,7 +219,10 @@ removed, say) counts as a failed attempt, not an interruption, so it is retried
   without a request, or after 10 s idle when its room is needed by a model swap or
   the head of the queue. A waiting request ends a model's hold, so the slot goes
   back to the default to make room. It starts ahead of queued batch, and no batch
-  job starts that would keep a waiting one out. Its callers don't reset the hold.
+  job starts that would keep a waiting one out. A service can set `fallback_model`
+  to a registered model that leaves it enough VRAM. The broker uses that model
+  while service requests are waiting or in flight, including during reserve windows.
+  Its callers don't reset the hold.
   Measured: a cold start plus one page is ~13 s; handing the room back to the 27B
   is ~12 s.
 - **No preemption:** an assistant request does not evict batch work

@@ -48,6 +48,7 @@ class Service:
     compose_service: str
     env_file: Optional[Path] = None
     idle_seconds: float = 120.0
+    fallback_model: Optional[str] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -188,7 +189,7 @@ def load(path: Optional[Path] = None) -> Config:
                 name: Service(name, int(v["port"]), int(v["backend"]), int(v["vram_mib"]),
                               v.get("compose_service", name),
                               Path(v["env_file"]).expanduser() if v.get("env_file") else None,
-                              float(v.get("idle_seconds", 120)))
+                              float(v.get("idle_seconds", 120)), v.get("fallback_model"))
                 for name, v in value.items()}
             continue
         default = getattr(Config, key, None)
@@ -197,4 +198,8 @@ def load(path: Optional[Path] = None) -> Config:
         elif isinstance(default, tuple):
             value = tuple(value)
         kwargs[key] = value
-    return Config(**kwargs)
+    cfg = Config(**kwargs)
+    for svc in cfg.services.values():
+        if svc.fallback_model is not None and svc.fallback_model not in cfg.model_table():
+            raise ValueError(f"unknown fallback model {svc.fallback_model!r} for service {svc.name!r}")
+    return cfg

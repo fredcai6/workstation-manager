@@ -330,10 +330,11 @@ class Daemon:
         return out
 
     def wanted_model(self, now: float) -> str:
-        """The model asked for by waiting requests, else the one most recently asked
-        for by name within the hold, else the default. A service waiting for room
-        outranks the hold: the pair goes back to the default to make that room."""
+        """Choose the model for active service demand, waiting requests, or the hold."""
         default = self.cfg.default
+        for svc in self.cfg.services.values():
+            if svc.fallback_model and (self.gate.waiting_on[svc.backend] or self.gate.busy_on[svc.backend]):
+                return svc.fallback_model
         if self.cfg.reserved(now):
             return default  # requests for another model wait for the window to end
         waiting = {m: n for m, n in self.gate.waiting_for.items() if n > 0}
