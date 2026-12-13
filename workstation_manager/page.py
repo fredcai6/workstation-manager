@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .board import _ago, core_holders, estimate, expect_of, host_summary, runs_held
+from .board import _ago, core_holders, estimate, expect_of, host_summary, outlook, runs_held
 from .store import describe
 
 # Reference palette (dataviz skill): categorical slots in fixed order, status
@@ -28,7 +28,7 @@ font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
 main{max-width:880px;margin:0 auto;padding:20px 16px 48px}
 h1{font-size:20px;margin:0}h2{font-size:15px;margin:28px 0 8px;color:var(--ink2);font-weight:600}
 .sub{color:var(--ink2);font-size:13px;margin-top:2px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:16px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:16px}
 .tile{background:var(--panel);border-radius:8px;padding:12px 14px}
 .tile .k{color:var(--ink2);font-size:13px}.tile .v{font-size:22px;font-weight:600;margin-top:2px}
 .tile .n{color:var(--ink2);font-size:13px;margin-top:4px}
@@ -41,13 +41,14 @@ h1{font-size:20px;margin:0}h2{font-size:15px;margin:28px 0 8px;color:var(--ink2)
 .meter b{display:block;height:100%;background:var(--s1);border-radius:4px}
 .job{background:var(--panel);border-radius:8px;padding:12px 14px;margin-bottom:10px}
 .job .t{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.job .name{font-weight:600}.muted{color:var(--ink2);font-size:13px}
+.job .name{font-weight:600;overflow-wrap:anywhere}.job .when{margin-top:4px}
+.out .v{font-size:26px}.muted{color:var(--ink2);font-size:13px}
 .log{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink2);margin-top:6px;
 overflow-wrap:anywhere}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th{text-align:left;color:var(--ink2);font-weight:500;font-size:13px;border-bottom:1px solid var(--track);padding:4px 8px 4px 0}
-td{padding:6px 8px 6px 0;border-bottom:1px solid var(--track);vertical-align:top}
-td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+td{padding:6px 8px 6px 0;overflow-wrap:anywhere;border-bottom:1px solid var(--track);vertical-align:top}
+td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .st{white-space:nowrap}.st::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
 margin-right:6px;vertical-align:1px;background:var(--ink3)}
 .st.good::before{background:var(--good)}.st.warning::before{background:var(--warning)}
@@ -88,9 +89,33 @@ def _pri(p) -> str:
     return f'<span class="pri {cls}" title="priority {p}">{"+" if p > 0 else ""}{p}</span>'
 
 
+def _hm(t) -> str:
+    return time.strftime("%H:%M", time.localtime(t))
+
+
+def _outlook(s: Dict[str, Any]) -> str:
+    """The headline: when the running and queued work should all be done."""
+    n_run, n_q = len(s["running"]) + len(runs_held(s)), len(s.get("queue") or [])
+    o = outlook(s)
+    counts = f"{n_run} running · {n_q} waiting"
+    if o is None:
+        return ('<div class="tile out" style="grid-column:1/-1"><div class="k">Outlook</div>'
+                '<div class="v">Idle</div><div class="n">nothing running or waiting</div></div>')
+    end, open_ = o
+    if end is None:
+        v, n = "Unknown", "no estimates to go on"
+    else:
+        v = f"Done ~{_hm(end)}"
+        n = f"about {_ago(end - s['at'])} from now"
+    if open_:
+        n += f" · {open_} with no estimate not counted"
+    return (f'<div class="tile out" style="grid-column:1/-1"><div class="k">Outlook</div>'
+            f'<div class="v">{_e(v)}</div><div class="n">{_e(n)}</div><div class="n">{counts}</div></div>')
+
+
 def _estimate_line(text: str, backfill) -> str:
-    cls = "warning" if text.startswith("over") else ("" if text == "no estimate" else "good")
-    extra = " · went ahead of the first in line on its estimate" if backfill else ""
+    cls = "warning" if "past its" in text else ("" if text == "no estimate" else "good")
+    extra = " · went ahead of the line" if backfill else ""
     return f'<div class="muted"><span class="st {cls}">{_e(text)}</span>{_e(extra)}</div>'
 
 
@@ -212,36 +237,32 @@ def render(s: Dict[str, Any], pair_vram_mib: int = 30000) -> str:
             left = s["hold_seconds_left"] or 0
             hold = "batch may take the card now" if left <= 0 else f"batch may take the card in {_ago(left)}"
         elif b["pair"] == "down":
-            hold = "card lent to batch; requests wait"
+            hold = "card lent to batch"
         elif s["last_interactive_at"]:
             hold = f"last interactive request {_ago(now - s['last_interactive_at'])} ago"
         busy = b.get("busy_pct")
         out.append('<div class="tiles">')
+        out.append(_outlook(s))
         out.append(f'<div class="tile" style="grid-column:1/-1"><div class="k">VRAM, {_e(b.get("card") or "GPU")}</div>'
                    f'<div class="v">{_gb(b.get("vram_used_mib"))} of {_gb(b.get("vram_total_mib"))}</div>'
                    f'<div class="n">GPU busy {"?" if busy is None else f"{busy}%"}</div>{_usage(s, pair_vram_mib)}</div>')
         h = host_summary(s)
         out.append(f'<div class="tile" style="grid-column:1/-1"><div class="k">Cores</div>'
                    f'<div class="v">{h["held"]} of {h["cores"]} held</div>'
-                   f'<div class="n">~{h["unmanaged_busy"]:.1f} busy with unmanaged work · '
-                   f'{_e(h["reserve"])} always left to it</div>{_cores(s)}</div>')
+                   f'<div class="n">~{h["unmanaged_busy"]:.1f} busy outside the queue</div>{_cores(s)}</div>')
         out.append(f'<div class="tile" style="grid-column:1/-1"><div class="k">Memory</div>'
                    f'<div class="v">{_gb(h["mem_available_mib"])} available of {_gb(h["mem_total_mib"])}</div>'
-                   f'<div class="n">holders shown at what they declared'
-                   + (f' · <b>room for new work {_gb(h["mem_room_mib"])}</b> (after the {_gb((b.get("mem") or {}).get("margin_mib") or 0)} margin '
-                      f'; {_gb((b.get("mem") or {}).get("unrealized_mib") or 0)} declared but not yet used)'
+                   + (f'<div class="n">room for new work <b>{_gb(h["mem_room_mib"])}</b></div>'
                       if h.get("mem_room_mib") is not None else "")
-                   + f'</div>{_memory(s, h)}</div>')
-        out.append(f'<div class="tile"><div class="k">Interactive tier</div>'
+                   + f'{_memory(s, h)}</div>')
+        out.append(f'<div class="tile"><div class="k">Interactive</div>'
                    f'<div class="v"><span class="st {pcls}">{_e(ptxt)}</span></div>'
                    f'<div class="n">{_e(b.get("model") or "")}'
                    f'{" → " + _e(b["want"]) if b.get("want") not in (None, b.get("model")) else ""}</div>'
                    f'<div class="n">{_e(hold)}</div></div>')
-        out.append(f'<div class="tile"><div class="k">Batch</div><div class="v">{len(s["running"]) + len(runs_held(s))} running</div>'
-                   f'<div class="n">{len(s.get("queue") or [])} waiting</div></div>')
         out.append(f'<div class="tile"><div class="k">Broker</div><div class="v">'
                    f'<span class="st {"critical" if stale else "good"}">{"stale" if stale else "running"}</span></div>'
-                   f'<div class="n">{"TAKEN by operator · " if s["take"] else ""}last tick {_ago(b["age_seconds"])} ago</div></div>')
+                   f'<div class="n">{"TAKEN by operator · " if s["take"] else ""}{_ago(b["age_seconds"])} ago</div></div>')
         out.append("</div>")
 
         out.append("<h2>Running</h2>")
@@ -255,7 +276,7 @@ def render(s: Dict[str, Any], pair_vram_mib: int = 30000) -> str:
             est = estimate(s, f"job:{j['id']}", j["started_at"], j.get("expect_seconds"))
             out.append(
                 f'<div class="job"><div class="t"><span class="name">#{j["id"]} {_e(j["name"])}</span>'
-                f'<span class="muted">{_pri(j.get("priority"))} · {_e(describe(j.get("cores") or 1, j.get("mem_mib") or 0, j["vram_mib"], j.get("legacy")))} · started {_ago(now - (j["started_at"] or now))} ago'
+                f'<span class="muted">{_pri(j.get("priority"))} · {_e(describe(j.get("cores") or 1, j.get("mem_mib") or 0, j["vram_mib"], j.get("legacy")))} · {_ago(now - (j["started_at"] or now))} in'
                 f'</span></div>'
                 f'{_progress(j, _job_colour(i))}{_estimate_line(est, j.get("backfill"))}{log}</div>')
         for l in runs:
@@ -263,7 +284,7 @@ def render(s: Dict[str, Any], pair_vram_mib: int = 30000) -> str:
             out.append(
                 f'<div class="job"><div class="t"><span class="name">ws run #{l["id"]} {_e(l["name"])}</span>'
                 f'<span class="muted">{_pri(l.get("priority"))} · {_e(describe(l["cores"], l["mem_mib"], 0))} · '
-                f'started {_ago(now - l["granted_at"])} ago</span></div>'
+                f'{_ago(now - l["granted_at"])} in</span></div>'
                 f'{_estimate_line(est, False)}<div class="log">{_e(l.get("cwd") or "")}</div></div>')
 
         fast = [l for l in s.get("leases", ()) if l.get("fast")]
@@ -285,18 +306,7 @@ def render(s: Dict[str, Any], pair_vram_mib: int = 30000) -> str:
         if not q:
             out.append('<p class="empty">Empty.</p>')
         else:
-            counts: Dict[int, int] = {}
-            for j in q:
-                counts[j.get("priority") or 0] = counts.get(j.get("priority") or 0, 0) + 1
-            stack = " · ".join(f"{_pri(p)} {n} waiting" for p, n in sorted(counts.items(), reverse=True))
-            out.append(f'<p class="muted">Jobs and <code>ws run</code> commands, in the order they start: highest '
-                       f'priority first, then first come. A later job may go ahead when its estimate has it done '
-                       f'before the first in line could start; if it runs over, it is stopped and requeued. '
-                       f'The first in line stops running jobs of lower priority when it needs their cores, memory or card. pytest runs skip the queue. '
-                       f'Start times are estimates from what everyone declared.</p><p class="muted">{stack}</p>')
-            out.append('<table><tr><th class="num">#</th><th>Priority</th><th>Job</th><th>Needs</th>'
-                       '<th>Expect</th><th>Waiting</th><th>Starts</th><th>Held up by</th></tr>')
-            prev = None
+            out.append('<p class="muted">In start order. Times are the current estimate and move as work finishes.</p>')
             for n, j in enumerate(q, 1):
                 notes = []
                 if j["interruptions"]:
@@ -305,23 +315,22 @@ def render(s: Dict[str, Any], pair_vram_mib: int = 30000) -> str:
                     notes.append(f"{j['failures']} failed attempt(s)")
                 if j.get("chunks"):
                     notes.append(f"last at chunk {j['chunk']} of {j['chunks']}")
-                pri = j.get("priority") or 0
-                band = ' class="band"' if prev is not None and pri != prev else ""
-                prev = pri
-                reason = why.get(j["key"]) or "starting"
-                note = f'<div class="why">{_e(", ".join(notes))}</div>' if notes else ""
                 pj = proj.get(j["key"])
-                starts = ("now" if pj[0] <= now + 60 else f"~{time.strftime('%H:%M', time.localtime(pj[0]))}") \
-                    if pj and pj[0] else '<span title="behind work with no estimate">?</span>'
-                e, enote = expect_of(s, j["key"], j.get("expect_seconds"))
-                exp = (_ago(e) + (f'<span class="why">{_e(enote)}</span>' if enote else "")) \
-                    if e else '<span class="why">none</span>'
-                out.append(f'<tr{band}><td class="num">{n}</td><td>{_pri(pri)}</td>'
-                           f'<td>{_e(j["label"])}{note}</td>'
-                           f'<td>{_e(describe(j.get("cores") or 1, j.get("mem_mib") or 0, j["vram_mib"], j.get("legacy")))}</td>'
-                           f'<td>{exp}</td><td>{_ago(now - j["submitted_at"])}</td><td>{starts}</td>'
-                           f'<td class="why">{_e(reason)}</td></tr>')
-            out.append("</table>")
+                e = expect_of(s, j["key"], j.get("expect_seconds"))
+                if pj and pj[0]:
+                    when = "starts now" if pj[0] <= now + 60 else f"starts ~{_hm(pj[0])}"
+                    if pj[1]:
+                        when += f", done ~{_hm(pj[1])}"
+                else:
+                    when = "start unknown (behind work with no estimate)"
+                when += f" · runs {'~' + _ago(e) if e else 'unknown'}"
+                reason = why.get(j["key"]) or "starting"
+                out.append(
+                    f'<div class="job"><div class="t"><span class="name">{n}. {_e(j["label"])}</span>'
+                    f'<span class="muted">{_pri(j.get("priority"))} · {_e(describe(j.get("cores") or 1, j.get("mem_mib") or 0, j["vram_mib"], j.get("legacy")))}</span></div>'
+                    f'<div class="when">{_e(when)}</div>'
+                    f'<div class="why">waiting {_ago(now - j["submitted_at"])} · {_e(reason)}'
+                    f'{" · " + _e(", ".join(notes)) if notes else ""}</div></div>')
 
         out.append("<h2>Finished</h2>")
         if not s["recent"]:
@@ -332,7 +341,7 @@ def render(s: Dict[str, Any], pair_vram_mib: int = 30000) -> str:
                 ran = _ago((j["ended_at"] or now) - (j["started_at"] or j["ended_at"] or now))
                 out.append(f'<tr><td>#{j["id"]} {_e(j["name"])}</td><td><span class="st {STATUS.get(j["status"], "")}">'
                            f'{_e(j["status"])}{"" if j["exit_code"] in (None, 0) else f" (exit {j["exit_code"]})"}</span></td>'
-                           f'<td>{_clock(j["ended_at"])}</td><td class="num">{ran}</td></tr>')
+                           f'<td style="white-space:nowrap">{_clock(j["ended_at"])}</td><td class="num">{ran}</td></tr>')
             out.append("</table>")
 
         out.append("<h2>Last 24 hours</h2>")
