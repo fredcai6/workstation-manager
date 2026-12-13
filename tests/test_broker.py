@@ -510,7 +510,9 @@ class TestLearnedEstimates(Tmp):
         self.assertEqual(expect_of(s, "job:3", 7200), 600)
         self.assertEqual(expect_of(s, "job:4", 7200), 7200)
         self.assertTrue(estimate(s, "job:3", 900.0, 7200).startswith("~8m left, done ~"))
-        self.assertEqual(estimate({**s, "at": 2000.0}, "job:3", 900.0, 7200), "8m past its 10m estimate")
+        self.assertEqual(estimate({**s, "at": 2000.0}, "job:3", 900.0, 7200), "past its estimate")
+        over = {"at": 2000.0, "broker": {"projection": {"job:3": [None, 2600.0, True]}}}
+        self.assertEqual(estimate(over, "job:3", 900.0, 600), "past its estimate, running 18m")
 
     def test_outlook_is_when_the_last_known_item_ends(self):
         from workstation_manager.board import outlook

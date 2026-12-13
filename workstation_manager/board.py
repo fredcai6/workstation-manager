@@ -76,17 +76,18 @@ def expect_of(s: Dict[str, Any], key: str, given: Optional[int]) -> Optional[int
 
 def estimate(s: Dict[str, Any], key: str, started: Optional[float], expect: Optional[int]) -> str:
     """How much longer a running holder should take, e.g. "~1.2h left, done ~14:10",
-    or "40m past its 2.0h estimate"."""
+    or "past its estimate" once the broker's forecast for it has run out. The forecast
+    blends the estimate with the job's chunk pace (scheduler.expected_end)."""
     now = s["at"]
     proj = (((s.get("broker") or {}).get("projection")) or {}).get(key)
     expect = expect_of(s, key, expect)
-    if not expect:
-        return "no estimate"
-    if started and now > started + expect:
-        return f"{_ago(now - started - expect)} past its {_ago(expect)} estimate"
-    end = proj[1] if proj and proj[1] else (started + expect if started else None)
+    if proj and len(proj) > 2 and proj[2]:
+        return f"past its estimate, running {_ago(now - started)}" if started else "past its estimate"
+    end = proj[1] if proj and proj[1] else (started + expect if started and expect else None)
     if not end:
-        return f"about {_ago(expect)}"
+        return "no estimate"
+    if end <= now:
+        return "past its estimate"
     return f"~{_ago(end - now)} left, done ~{time.strftime('%H:%M', time.localtime(end))}"
 
 

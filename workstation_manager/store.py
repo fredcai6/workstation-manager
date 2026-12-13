@@ -7,7 +7,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -78,6 +78,11 @@ CREATE TABLE IF NOT EXISTS attempts (
     expect_seconds INTEGER
 );
 CREATE INDEX IF NOT EXISTS attempts_ref ON attempts (kind, ref);
+-- When a job reached each chunk it reported: its pace, for how much longer it needs.
+CREATE TABLE IF NOT EXISTS chunk_marks (
+    job_id INTEGER NOT NULL, at REAL NOT NULL, chunk INTEGER NOT NULL, chunks INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chunk_marks_job ON chunk_marks (job_id, at);
 -- The whole box once a minute, and what holds up each waiting job and lease.
 CREATE TABLE IF NOT EXISTS samples (
     at REAL NOT NULL,
@@ -267,11 +272,27 @@ class Store:
 
     def progress(self, job_id: int, chunk=None, chunks=None, pct=None, note=None,
                  now=None) -> None:
-        fields = {"progress_at": time.time() if now is None else now}
+        now = time.time() if now is None else now
+        fields = {"progress_at": now}
         for k, v in (("chunk", chunk), ("chunks", chunks), ("pct", pct), ("note", note)):
             if v is not None:
                 fields[k] = v
+        if chunk is not None and chunks:
+            last = self.db.execute("SELECT chunk FROM chunk_marks WHERE job_id=? ORDER BY at DESC LIMIT 1",
+                                   (job_id,)).fetchone()
+            if last is None or last["chunk"] != chunk:
+                self.db.execute("INSERT INTO chunk_marks VALUES (?,?,?,?)", (job_id, now, chunk, chunks))
         self.update(job_id, **fields)
+
+    def chunk_marks(self, job_id: int, since: float) -> List[Tuple[float, int, int]]:
+        """(at, chunk, chunks) for each chunk the job reached since `since`, oldest first."""
+        return [tuple(r) for r in self.db.execute(
+            "SELECT at, chunk, chunks FROM chunk_marks WHERE job_id=? AND at>=? ORDER BY at",
+            (job_id, since))]
+
+    def prune_chunk_marks(self, before: float) -> None:
+        self.db.execute("DELETE FROM chunk_marks WHERE at<? AND job_id NOT IN"
+                        " (SELECT id FROM jobs WHERE status IN ('running','stopping'))", (before,))
 
     # -- leases: foreground work (pytest, `ws run`) holding cores while it runs --
     def request_lease(self, kind, name, owner, pid, pid_start, cores, mem_mib, cwd,
