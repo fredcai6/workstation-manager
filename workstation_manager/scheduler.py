@@ -323,7 +323,9 @@ def decide(v: View, margin_mib: int, vram: Union[int, Dict[str, int]], hold_minu
     if v.pair == "up" and v.loaded is not None and v.loaded != want:
         if cap - committed >= want_mib and free + held_mib >= want_mib:
             actions.append(("swap_model", want))
-            free += held_mib - want_mib
+            # A swap runs asynchronously. Charge added VRAM now, and wait for
+            # the next measurement before spending VRAM a smaller model frees.
+            free -= max(0, want_mib - held_mib)
             pair_mib = want_mib
         else:
             swap_blocked = True

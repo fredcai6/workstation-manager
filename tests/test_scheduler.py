@@ -155,6 +155,11 @@ class TestScheduler(unittest.TestCase):
     def test_service_waits_while_big_model_loaded(self):
         self.assertEqual(self.mv(loaded="qwen", want="qwen", services=[self.sv(waiting=1)]), [])
 
+    def test_service_waits_for_smaller_model_to_free_vram(self):
+        waiting = [self.sv(waiting=1)]
+        self.assertEqual(self.mv(loaded="qwen", want="dory", services=waiting), [("swap_model", "dory")])
+        self.assertEqual(self.mv(loaded="dory", want="dory", services=waiting), [("start_service", "ocr")])
+
     def test_idle_service_stops_after_its_limit(self):
         s = self.sv("up", idle_seconds=130, idle_limit=120)
         self.assertEqual(self.mv(services=[s]), [("stop_service", "ocr")])
