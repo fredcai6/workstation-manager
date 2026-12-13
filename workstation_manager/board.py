@@ -67,27 +67,41 @@ def runs_held(s: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [l for l in s.get("leases", ()) if l["status"] == "granted" and not l.get("fast")]
 
 
-def expect_of(s: Dict[str, Any], key: str, given: Optional[int]) -> Tuple[Optional[int], str]:
-    """The run time the scheduler plans on for `key` (the learned upper one, P80, where
-    there is a model), and a note with the typical one and the author's guess."""
+def expect_of(s: Dict[str, Any], key: str, given: Optional[int]) -> Optional[int]:
+    """The run time the scheduler plans on for `key`: the learned one where there is a
+    model of past runs, else the author's --expect."""
     got = ((s.get("broker") or {}).get("estimates") or {}).get(key)
-    if got:
-        typical, plan = got
-        return plan, f" (learned: typically {_ago(typical)}" + (f"; --expect {_ago(given)}" if given else "") + ")"
-    return given, ""
+    return got[1] if got else given
 
 
 def estimate(s: Dict[str, Any], key: str, started: Optional[float], expect: Optional[int]) -> str:
-    """e.g. "expected 2.0h, ends ~14:10" or "over its 1.0h estimate by 40m"."""
+    """How much longer a running holder should take, e.g. "~1.2h left, done ~14:10",
+    or "past its estimate" once the broker's forecast for it has run out. The forecast
+    blends the estimate with the job's chunk pace (scheduler.expected_end)."""
     now = s["at"]
     proj = (((s.get("broker") or {}).get("projection")) or {}).get(key)
-    expect, note = expect_of(s, key, expect)
-    if not expect:
+    expect = expect_of(s, key, expect)
+    if proj and len(proj) > 2 and proj[2]:
+        return f"past its estimate, running {_ago(now - started)}" if started else "past its estimate"
+    end = proj[1] if proj and proj[1] else (started + expect if started and expect else None)
+    if not end:
         return "no estimate"
-    if started and now > started + expect:
-        return f"over its {_ago(expect)} estimate{note} by {_ago(now - started - expect)}"
-    end = proj[1] if proj and proj[1] else (started + expect if started else None)
-    return f"expected {_ago(expect)}{note}" + (f", ends ~{time.strftime('%H:%M', time.localtime(end))}" if end else "")
+    if end <= now:
+        return "past its estimate"
+    return f"~{_ago(end - now)} left, done ~{time.strftime('%H:%M', time.localtime(end))}"
+
+
+def outlook(s: Dict[str, Any]) -> Optional[Tuple[float, int]]:
+    """When everything running and queued should be done, and how many items have no
+    estimate (they leave it open). None when nothing is running or waiting."""
+    b = s.get("broker") or {}
+    proj = b.get("projection") or {}
+    keys = [f"job:{j['id']}" for j in s["running"]] + [f"lease:{l['id']}" for l in runs_held(s)]
+    keys += [j["key"] for j in s.get("queue") or ()]
+    if not keys:
+        return None
+    ends = [proj[k][1] for k in keys if proj.get(k) and proj[k][1]]
+    return (max(ends) if ends else None), len(keys) - len(ends)
 
 
 def core_holders(s: Dict[str, Any]) -> List[Optional[str]]:
@@ -223,8 +237,8 @@ def render_text(s: Dict[str, Any]) -> str:
         extra = f", {j['interruptions']} interruption(s)" if j["interruptions"] else ""
         p = proj.get(j["key"])
         when = f", starts ~{time.strftime('%H:%M', time.localtime(p[0]))}" if p and p[0] and p[0] > now + 60 else ""
-        e, note = expect_of(s, j["key"], j.get("expect_seconds"))
-        exp = f", expected {_ago(e)}{note}" if e else ", no estimate"
+        e = expect_of(s, j["key"], j.get("expect_seconds"))
+        exp = f", runs ~{_ago(e)}" if e else ", no estimate"
         out.append(f"    {n}. [{j.get('priority') or 0:+d}] {j['label']}  "
                    f"{describe(j.get('cores') or 1, j.get('mem_mib') or 0, j['vram_mib'], j.get('legacy'))}  waiting "
                    f"{_ago(now - j['submitted_at'])}{exp}{when}{extra}")

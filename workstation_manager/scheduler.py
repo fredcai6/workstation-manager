@@ -132,6 +132,7 @@ class View:
     cpu: Optional[CpuView] = None   # None: cores are not scheduled (tests of card rules)
     mem: Optional[MemView] = None   # None: memory is not scheduled
     leases: Sequence[Lease] = ()    # waiting and granted, in request order
+    marks: Dict[str, Sequence] = dataclasses.field(default_factory=dict)  # key -> chunk marks this run
 
 
 def cores_of(h) -> int:
@@ -478,7 +479,7 @@ def _ended_mem(v: View, start: Optional[float]) -> int:
         return 0
     holders = list(v.active) + [l for l in v.leases if l.status == "granted" and not l.fast]
     return sum(h.mem_mib for h in holders
-               if (end := expected_end(h, v.now)[0]) is not None and end <= start)
+               if (end := expected_end(h, v.now, v.marks.get(h.key))[0]) is not None and end <= start)
 
 
 def queue_order(items):
@@ -493,14 +494,66 @@ def label(h) -> str:
 OVERDUE_GRACE_SECONDS = 600     # a holder past its estimate is assumed to end this much later
 
 
-def expected_end(h, now: float) -> Tuple[Optional[float], bool]:
+def paced_seconds(marks, now: float) -> Optional[Tuple[float, float]]:
+    """From the chunks reached this run, [(at, chunk, chunks)] oldest first: (seconds the
+    run should take in all, share of this run's chunks done). None until three chunks
+    have passed. The marks start where the run picked up, so a job that resumes from
+    saved work is timed on the chunks it ran, not the ones it skipped.
+
+    The chunks left are taken at the average pace so far, or slower where a straight
+    line through the chunk times says chunks are getting longer: never quicker."""
+    if not marks or len(marks) < 3:
+        return None
+    t0, c0, total = marks[0]
+    tn, cn, _ = marks[-1]
+    done = cn - c0
+    if done < 3 or tn <= t0 or total < cn:
+        return None
+    avg = (tn - t0) / done
+    # Seconds per chunk against the chunk, weighted by how many chunks each step covers.
+    pts = [((ca + cb) / 2, (tb - ta) / (cb - ca), cb - ca)
+           for (ta, ca, _), (tb, cb, _) in zip(marks, marks[1:]) if cb > ca]
+    slope = 0.0
+    if len(pts) >= 3:
+        w = sum(p[2] for p in pts)
+        mx = sum(p[0] * p[2] for p in pts) / w
+        my = sum(p[1] * p[2] for p in pts) / w
+        sxx = sum(p[2] * (p[0] - mx) ** 2 for p in pts)
+        if sxx > 0:
+            slope = max(0.0, sum(p[2] * (p[0] - mx) * (p[1] - my) for p in pts) / sxx)
+    # Chunks cn..total are still to run (a mark is when a chunk began). Their mean time:
+    # the line through the middle of what's left, at least the average so far.
+    left = total - cn + 1
+    line_mid = my + slope * ((cn + total) / 2 - mx) if slope else avg
+    per = max(avg, line_mid)
+    run_end = max(now, tn + left * per)
+    return run_end - t0, done / (total - c0 + 1)
+
+
+def expected_end(h, now: float, marks=None) -> Tuple[Optional[float], bool]:
     """(When a running job or lease should end, whether it is past its estimate); None
-    when it gave none. From the estimate alone: chunk progress is no clock, since a job
-    that resumes from saved work jumps straight to a late chunk."""
-    start = getattr(h, "started_at", None) or getattr(h, "granted_at", None)
-    if start is None or not h.expect_seconds:
+    when there is nothing to go on. The pre-launch estimate and the chunk pace this run
+    are blended by how far along the run is: all estimate at the start, all pace by the
+    end, so the forecast pulls in step by step rather than jumping."""
+    start = getattr(h, "started_at", None)
+    if start is None:
+        start = getattr(h, "granted_at", None)
+    if start is None:
         return None, False
-    est = start + h.expect_seconds
+    paced = paced_seconds(marks, now)
+    plan = h.expect_seconds
+    if paced and marks:
+        run_start = marks[0][0]
+        paced_total, share = paced
+        # The estimate counts from the start; the pace from where this run picked up.
+        if plan:
+            est = start + (1 - share) * plan + share * (run_start - start + paced_total)
+        else:
+            est = run_start + paced_total
+    elif plan:
+        est = start + plan
+    else:
+        return None, False
     if est < now:
         return now + OVERDUE_GRACE_SECONDS, True
     return est, False
@@ -533,7 +586,7 @@ def project(v: View, margin_mib: int, items=None, extra_running=()) -> Dict[str,
     # with no estimate holds its room for good.
     placed = []
     for h in holders:
-        end, over = expected_end(h, v.now)
+        end, over = expected_end(h, v.now, v.marks.get(h.key))
         out[h.key] = (None, end, over)
         placed.append((v.now, end if end is not None else INF, need(h), sm(h)))
     for h in extra_running:         # started this tick

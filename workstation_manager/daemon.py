@@ -411,6 +411,7 @@ class Daemon:
         queued = [j for j in self.store.jobs(("queued",)) if j.stop_request != "cancel"]
         # Schedule on learned run times (the guess corrected by the record), not --expect.
         if now - self.model_at >= ESTIMATE_SECONDS:
+            self.store.prune_chunk_marks(now - 7 * 86400)
             try:
                 self.model = estimates.fit(estimates.runs_from(self.store.db))
             except Exception:
@@ -438,6 +439,7 @@ class Daemon:
             services=self.services_view(now),
             reserved=self.cfg.reserved(now),
             cpu=cpu_view, mem=mem_view, leases=leases,
+            marks={j.key: self.store.chunk_marks(j.id, j.started_at) for j in active_v if j.started_at},
         )
         pair_busy = self.pair_action is not None and self.pair_action.is_alive()
         vram = {m.name: m.vram_mib for m in self.cfg.model_table().values()}

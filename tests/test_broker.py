@@ -507,9 +507,19 @@ class TestLearnedEstimates(Tmp):
     def test_status_shows_the_estimate_in_use(self):
         from workstation_manager.board import estimate, expect_of
         s = {"at": 1000.0, "broker": {"estimates": {"job:3": [300, 600]}}}
-        self.assertEqual(expect_of(s, "job:3", 7200), (600, " (learned: typically 5m; --expect 2.0h)"))
-        self.assertEqual(expect_of(s, "job:4", 7200), (7200, ""))
-        self.assertTrue(estimate(s, "job:3", 900.0, 7200).startswith("expected 10m (learned"))
+        self.assertEqual(expect_of(s, "job:3", 7200), 600)
+        self.assertEqual(expect_of(s, "job:4", 7200), 7200)
+        self.assertTrue(estimate(s, "job:3", 900.0, 7200).startswith("~8m left, done ~"))
+        self.assertEqual(estimate({**s, "at": 2000.0}, "job:3", 900.0, 7200), "past its estimate")
+        over = {"at": 2000.0, "broker": {"projection": {"job:3": [None, 2600.0, True]}}}
+        self.assertEqual(estimate(over, "job:3", 900.0, 600), "past its estimate, running 18m")
+
+    def test_outlook_is_when_the_last_known_item_ends(self):
+        from workstation_manager.board import outlook
+        s = {"at": 0.0, "running": [{"id": 1}], "leases": [], "queue": [{"key": "job:2"}, {"key": "job:3"}],
+             "broker": {"projection": {"job:1": [None, 50.0], "job:2": [50.0, 90.0], "job:3": [None, None]}}}
+        self.assertEqual(outlook(s), (90.0, 1))
+        self.assertIsNone(outlook({**s, "running": [], "queue": []}))
 
 
 class TestLeaseRecord(Tmp):

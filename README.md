@@ -33,7 +33,11 @@ which launcher scripts pass through). Guess; the broker corrects it. It learns f
 finished runs how far off guesses are (`workstation_manager/estimates.py`): overall,
 by where the work runs from, by its name and name stem, by the size of the guess, and
 by how loaded the box is, each shrunk toward the overall when its record is thin. It
-schedules on the learned upper time (P80) and the page shows the typical one. On the
+schedules on the learned upper time (P80). Once a job has run three chunks, its
+forecast blends that estimate with its chunk pace this run, by how far along it is: all
+estimate at the start, all pace by the end. The chunks left are taken at the average
+pace so far, or slower if a straight line through the chunk times says they are getting
+longer, never quicker. The page shows the time left on that forecast. On the
 11-12 record that cut the median error of later runs from 3.6x to 2.7x, and 78% of
 runs ended within the P80. The estimate places the work on the page's timeline, lets
 a short job fill a gap ahead of the first in line, and decides what counts as small
@@ -97,6 +101,7 @@ with the run.
   job's unit, so the job's pinning and memory cap do not reach it.
 - **Report progress** by printing `chunk N/M` (optionally with `NN%`) on a line, or
   by calling `ws progress --chunk N/M --pct P`. Keep chunks under 4 hours.
+  Chunk lines are what tighten the forecast of when the job will be done.
 - **Failures:** a failing exit is retried up to `--retries` times (default 2).
   Running out of declared memory or VRAM is not retried. A stop, a reboot or a power
   loss is an interruption: the job goes back to the front of the queue, and it
