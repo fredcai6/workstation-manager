@@ -6,7 +6,8 @@ command in its own process group, tees output to the job log, reads `chunk N/M` 
 `NN%` progress from it, and records the exit code. The unit's MemoryMax is the
 job's declared memory, with no swap; a kill at that limit is recorded as such.
 On SIGTERM it passes the signal to the job, waits the job's grace period, then
-kills the group and any container labelled `workstation-manager.job=<id>`.
+kills the group (even if its leader has exited) and any container labelled
+`workstation-manager.job=<id>`.
 """
 
 from __future__ import annotations
@@ -117,6 +118,29 @@ def stop_labelled_containers(job_label: str, wait_seconds: float = 60) -> None:
         subprocess.run(["docker", "rm", "-f", *ids], capture_output=True)
 
 
+def kill_labelled_containers(job_label: str) -> None:
+    """Kill the job's containers at once: for the end of a stop, after the grace period."""
+    ids = _labelled(job_label, all_states=True)
+    if ids:
+        subprocess.run(["docker", "rm", "-f", *ids], capture_output=True)
+
+
+def reap_after_grace(proc: subprocess.Popen, grace_seconds: float, job_label: str) -> None:
+    """The end of a stop. Wait out the grace period for the job's leader, then SIGKILL its
+    whole process group and kill its labelled containers, even when the leader has already
+    exited. A leader such as make can exit at SIGTERM and leave its children (e.g. `docker
+    run` clients) holding the output pipe, so the wrapper never gets past reading the
+    output, and the containers outlive the unit if nothing kills them here."""
+    deadline = time.time() + grace_seconds
+    while time.time() < deadline and proc.poll() is None:
+        time.sleep(0.5)
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    kill_labelled_containers(job_label)
+
+
 def parse_progress(line: str):
     m = CHUNK_RE.search(line)
     if not m:
@@ -156,16 +180,8 @@ def wrap(cfg: Config, job_id: int) -> int:
         except ProcessLookupError:
             pass
 
-        def reap():
-            deadline = time.time() + job.grace_seconds
-            while time.time() < deadline and proc.poll() is None:
-                time.sleep(0.5)
-            if proc.poll() is None:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        threading.Thread(target=reap, daemon=True).start()
+        threading.Thread(target=reap_after_grace, args=(proc, job.grace_seconds, label(job)),
+                         daemon=True).start()
 
     # The job's containers run under Docker, outside this unit: note their ids while they
     # run, so a kill at their --memory cap can be told from an ordinary failure.
