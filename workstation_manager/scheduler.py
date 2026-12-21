@@ -344,7 +344,7 @@ def decide(v: View, margin_mib: int, vram: Union[int, Dict[str, int]], hold_minu
     for sv in held:
         if sv.state != "up" or sv.waiting or sv.in_flight:
             continue
-        crowding = swap_blocked or (head is not None and head.vram_mib > min(room, free))
+        crowding = swap_blocked or (head is not None and head.vram_mib > 0 and head.vram_mib > min(room, free))
         # A short grace even when crowded: back-to-back requests leave gaps of
         # milliseconds, and a caller mid-batch should not lose the server between them.
         if sv.idle_seconds >= sv.idle_limit or (crowding and sv.idle_seconds >= CROWDED_GRACE_SECONDS):
@@ -359,7 +359,8 @@ def decide(v: View, margin_mib: int, vram: Union[int, Dict[str, int]], hold_minu
     shadows: Dict[str, Optional[float]] = {}
     for job in queue:
         key = job.key
-        if job.vram_mib > min(room, free):
+        # A CPU-only job never waits on the card: `free` goes negative when the card is fuller than the margin allows.
+        if job.vram_mib and job.vram_mib > min(room, free):
             whose = " (interactive pair up)" if pair_holds else (" (reserve window)" if v.reserved else "")
             why[key] = f"VRAM: needs {_gb(job.vram_mib)}, {_gb(max(0, min(room, free)))} free{whose}"
             continue
