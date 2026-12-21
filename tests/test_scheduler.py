@@ -54,6 +54,10 @@ class TestScheduler(unittest.TestCase):
     def test_measured_usage_blocks_even_if_declared_fits(self):
         self.assertEqual(run(view(queued=[job(1, 1500)], used=31000)), [])
 
+    def test_cpu_only_job_starts_on_an_overfull_card(self):
+        # the card is fuller than the margin allows (free < 0): a job declaring no VRAM still starts
+        self.assertEqual(run(view(queued=[job(1, 0)], used=TOTAL - 100)), [("start_job", 1)])
+
     def test_fifo_two_jobs_fill_card(self):
         acts = run(view(queued=[job(1, 15000), job(2, 15000), job(3, 4000)], pair="down"))
         self.assertEqual(acts, [("start_job", 1), ("start_job", 2)])
