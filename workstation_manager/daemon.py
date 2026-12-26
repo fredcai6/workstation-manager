@@ -440,6 +440,7 @@ class Daemon:
             reserved=self.cfg.reserved(now),
             cpu=cpu_view, mem=mem_view, leases=leases,
             marks={j.key: self.store.chunk_marks(j.id, j.started_at) for j in active_v if j.started_at},
+            learned=self.learned,
         )
         pair_busy = self.pair_action is not None and self.pair_action.is_alive()
         vram = {m.name: m.vram_mib for m in self.cfg.model_table().values()}

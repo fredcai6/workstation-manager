@@ -176,7 +176,9 @@ removed, say) counts as a failed attempt, not an interruption, so it is retried
   Each minute's sample records both `some` (`samples.mem_pressure`) and `full`
   (`samples.mem_pressure_full`).
 - **Order.** One queue holds jobs and `ws run` commands: highest `--priority` first
-  (default 0; `ws priority ID N` changes a job's), then first come first served.
+  (default 0; `ws priority ID N` changes a job's). Within a priority the highest
+  `(waited + run time) / run time` goes first, on the typical run time learned from
+  the record: short work moves up within minutes, and long work climbs as it waits.
   pytest runs are the fast lane: they go first, first come first served, even during
   a take. A later job may go ahead of the first in line when its `--expect` has it
   done before that one could start; if it then runs over while the first waits, it is
@@ -202,7 +204,7 @@ removed, say) counts as a failed attempt, not an interruption, so it is retried
   and only for a job the card is what holds up: one that doesn't fit beside the pair
   and has its cores and memory. A job waiting on memory or cores leaves the pair up.
   The broker lets in-flight requests finish (up to 2 minutes), stops the pair, and
-  runs jobs first come, first served. A later job may start beside others only if it
+  runs jobs in queue order. A later job may start beside others only if it
   doesn't delay the job at the head of the queue.
 - **The pair comes back** when it fits beside the running jobs and the first job in line that needs VRAM.
 - **Switching models:** with `[models.*]` in the config, the LLM slot can run any of
