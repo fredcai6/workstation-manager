@@ -110,6 +110,52 @@ class TestLive(unittest.TestCase):
         self.assertEqual(leases[0].kind, "pytest")
         self.assertIsNotNone(leases[0].granted_at)
 
+    def pytest_probe(self, body, *args, **env):
+        (Path(self.tmp.name) / "test_probe.py").write_text(body)
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args, "test_probe.py"],
+            env=dict(self.env, PYTHONPATH=str(REPO / "pytest_hook"), PYTEST_PLUGINS="ws_pytest", **env),
+            capture_output=True, text=True, cwd=self.tmp.name, timeout=60)
+
+    HOG = ("def test_hog():\n"
+           "    x = bytearray(600 * 1024 * 1024); x[::4096] = b'1' * len(x[::4096])\n")
+
+    def test_pytest_past_its_limit_is_killed_alone_and_says_why(self):
+        self.conf.write_text(self.conf.read_text() + "pytest_mem_max_mib = 300\nlease_mem_mib = 100\n")
+        r = self.pytest_probe(self.HOG)
+        self.assertEqual(r.returncode, -9, r.stdout + r.stderr)
+        self.assertIn("hit its 0.3 GB memory limit", r.stderr)
+        self.assertIn("ws run --mem", r.stderr)
+        deadline = time.time() + 10             # the broker sees the process gone
+        while self.d.store.leases(("granted",)) and time.time() < deadline:
+            time.sleep(0.2)
+        self.assertEqual(self.d.store.leases(("granted",)), [])
+
+    def test_pytest_may_pass_its_declaration_and_is_counted_at_what_it_uses(self):
+        self.conf.write_text(self.conf.read_text() + "lease_mem_mib = 100\n")
+        seen = []
+        real = daemon.scheduler.decide
+        with mock.patch.object(daemon.scheduler, "decide",
+                               side_effect=lambda v, *a, **k: (seen.extend(
+                                   l.mem_mib for l in v.leases if l.status == "granted"), real(v, *a, **k))[1]):
+            r = self.pytest_probe(self.HOG + "    import time; time.sleep(3)\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("memory limit", r.stderr)
+        self.assertGreater(max(seen), 600)
+
+    def test_ws_pytest_mem_raises_the_limit(self):
+        self.conf.write_text(self.conf.read_text() + "pytest_mem_max_mib = 300\nlease_mem_mib = 100\n")
+        r = self.pytest_probe(self.HOG, WS_PYTEST_MEM="1G")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_pytest_without_a_lease_is_still_limited(self):
+        self.conf.write_text(self.conf.read_text() + "pytest_mem_max_mib = 300\nlease_mem_mib = 100\n"
+                                                     "lease_wait_seconds = 0\nreserve_cores = 1\n")
+        with mock.patch.object(daemon.scheduler, "decide", return_value=[]):    # nothing is granted
+            r = self.pytest_probe(self.HOG)
+        self.assertIn("running without a core lease", r.stderr)
+        self.assertEqual(r.returncode, -9, r.stdout + r.stderr)
+
     @unittest.skipUnless(shutil.which("docker") and subprocess.run(
         ["docker", "image", "inspect", "alpine:latest"], capture_output=True).returncode == 0,
         "needs docker and alpine:latest")

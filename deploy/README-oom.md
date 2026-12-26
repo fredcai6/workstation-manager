@@ -5,7 +5,7 @@ Queue work saves progress and resumes; the desktop and the broker don't. So when
 | | kernel `oom_score_adj` | systemd-oomd |
 |---|---|---|
 | `ws submit` jobs (`ws-job-*.service`) | 800 | default |
-| `ws run` commands | 800 | default |
+| `ws run` commands and pytest runs | 800 | default |
 | other user units, terminals, agents | 200 (user-unit default) | default |
 | broker (`workstation-manager.service`) | 100 | avoid |
 | desktop (`session.slice`) | 100 (gnome-shell) | avoid |

@@ -41,6 +41,8 @@
 # lease_cores = 1
 # lease_mem_mib = 2048
 # pytest_auto_cores = 4
+# The hard memory limit on a pytest run; WS_PYTEST_MEM raises it for one run.
+# pytest_mem_max_mib = 8192
 # A pytest run that has waited this long runs anyway, unpinned.
 # lease_wait_seconds = 900
 

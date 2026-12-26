@@ -7,7 +7,10 @@ workers) to those cores; the lease ends with the run.
 
 It asks for 1 core and 2 GB unless told otherwise: `-n N` (xdist) asks for N cores,
 `-n auto` for the broker's pytest_auto_cores and then runs that many workers;
-WS_PYTEST_CORES and WS_PYTEST_MEM (e.g. 8G) override. WS_PYTEST=0 or
+WS_PYTEST_CORES and WS_PYTEST_MEM (e.g. 8G) override. The run is held to
+pytest_mem_max_mib (8 GB), or to WS_PYTEST_MEM if that is more: past it the run is
+killed, not the rest of the box. A heavier suite goes through the queue instead
+(`ws run --mem 36G --expect 30m -- pytest ...`). WS_PYTEST=0 or
 `-p no:ws_pytest` skips it. Runs inside a job or lease, xdist workers,
 --collect-only and --help take no lease. Any failure here prints one line and the
 run goes ahead unpinned.
@@ -69,13 +72,32 @@ def _acquire(config, cores=None) -> None:
     mem = parse_size(os.environ["WS_PYTEST_MEM"]) if os.environ.get("WS_PYTEST_MEM") \
         else cfg.lease_mem_mib
     name = "pytest " + os.path.basename(os.getcwd())
-    got = wslease.acquire(cfg, "pytest", name, cores, mem, wait_limit=cfg.lease_wait_seconds)
+    cap = max(mem, cfg.pytest_mem_max_mib)
+    unit = f"ws-pytest-{os.getpid()}"
+    # A run that asked for more than the usual limit waits for its room, however long.
+    limit = cfg.lease_wait_seconds if mem <= cfg.pytest_mem_max_mib else None
+    got = wslease.acquire(cfg, "pytest", name, cores, mem, unit=unit, wait_limit=limit)
+    _hold_memory(unit, cap)     # with or without a lease
     if got is None:
         return
     wslease.enter(got)
     _state["lease"] = got
     if auto:
         config.option.numprocesses = got.cores
+
+
+def _hold_memory(unit, cap_mib) -> None:
+    from workstation_manager import memcap
+    from workstation_manager.runner import JOB_OOM_SCORE_ADJ
+    try:
+        memcap.enter(unit, cap_mib,
+                     f"\nws: this pytest run hit its {cap_mib / 1024:.1f} GB memory limit and the kernel "
+                     "killed it or part of it. Run it through the queue with the memory it needs, e.g.:\n"
+                     "ws:   ws run --mem 36G --expect 30m -- python -m pytest ...")
+        with open("/proc/self/oom_score_adj", "w") as f:    # killed before the desktop, like a job
+            f.write(str(JOB_OOM_SCORE_ADJ))
+    except Exception as exc:    # never fail a test run over its limit
+        print(f"ws: no memory limit on this run ({type(exc).__name__}: {exc})", file=sys.stderr)
 
 
 def _guarded(config, cores=None) -> None:
