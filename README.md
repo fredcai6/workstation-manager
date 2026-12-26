@@ -87,8 +87,9 @@ with the run.
 - Each run is held to `pytest_mem_max_mib` (8 GB), or to `WS_PYTEST_MEM` if that is
   more, by a systemd scope of its own (`ws-pytest-PID`). Past it the kernel kills
   inside the run, and the run says so. What it uses above its declaration is counted
-  as it grows. A heavier suite goes through the queue:
-  `ws run --mem 36G --expect 30m -- python -m pytest ...`.
+  as it grows. Tests should be far smaller. A validation run that needs full history
+  is marked `slow`, skipped by default, and run through the queue:
+  `ws run --mem SIZE --expect TIME -- python -m pytest -m slow ...`.
 
 ### The job contract
 
