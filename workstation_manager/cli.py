@@ -239,6 +239,7 @@ def cmd_run(args, cfg) -> int:
     if got is not None:
         leases.enter(got)
         cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}",
+               *([f"--slice={cfg.queue_slice}"] if cfg.queue_slice else []),
                "-p", f"MemoryMax={args.mem}M", "-p", "MemorySwapMax=0",
                *(["-p", f"AllowedCPUs={cpu.format_cpulist(got.cpus)}"] if got.cpus else []),
                "--", *argv]
@@ -253,7 +254,7 @@ def cmd_run(args, cfg) -> int:
         leases.release(cfg, got)
     if code == -signal.SIGKILL and got is not None:
         print(f"ws run: the command was killed; if it ran past --mem {args.mem}M, "
-              "raise --mem", file=sys.stderr)
+              "raise --mem; if not, shared memory ran out: run it again", file=sys.stderr)
     return 128 - code if code < 0 else code
 
 

@@ -66,6 +66,7 @@ def start(cfg: Config, job: Job) -> None:
         # The wrapper reads the same config (and so the same state) as this broker.
         *([f"--setenv=WORKSTATION_MANAGER_CONFIG={os.environ['WORKSTATION_MANAGER_CONFIG']}"]
           if os.environ.get("WORKSTATION_MANAGER_CONFIG") else []),
+        *([f"--slice={cfg.queue_slice}"] if cfg.queue_slice else []),
         *(["-p", f"MemoryMax={job.mem_mib}M", "-p", "MemorySwapMax=0"]
           if job.mem_mib else []),
         # The cgroup holds the job to its cores, so nothing in it can widen its affinity
@@ -163,7 +164,7 @@ def wrap(cfg: Config, job_id: int) -> int:
     if job.cpus:
         cpu.pin_process(job.cpus)
         env = cpu.thread_env(env, job.cores, job.cpus)
-    oom_kills_before = cpu.own_oom_kills()
+    kills_before, own_before = cpu.own_oom()
     log = open(d / "log", "ab", buffering=0)
     log.write(f"\n== workstation-manager: start {time.strftime('%F %T')} attempt "
               f"{job.failures + job.interruptions + 1}\n".encode())
@@ -234,13 +235,18 @@ def wrap(cfg: Config, job_id: int) -> int:
         "container_peak_mib": c_mib,
     }
     stop_labelled_containers(label(job))
-    mem_oom = code != 0 and (cpu.own_oom_kills() > oom_kills_before
-                             or cpu.kernel_oom_kills(started, containers))
+    kills, own = cpu.own_oom()
+    mem_oom = code != 0 and (own > own_before or cpu.kernel_oom_kills(started, containers))
+    # Killed for memory within its own limit: others filled the shared one, or the box.
+    box_oom = code != 0 and not mem_oom and kills > kills_before
+    if box_oom:
+        log.write(b"== workstation-manager: killed because shared memory ran out, not at its own limit\n")
     if mem_oom:
         log.write(f"== workstation-manager: killed at its memory limit ({job.mem_mib} MiB)\n".encode())
     log.write(f"== workstation-manager: exit {code} {time.strftime('%F %T')}\n".encode())
     (d / "result.json").write_text(json.dumps(
         {"exit_code": code, "at": time.time(), "oom": oom and code != 0, "mem_oom": mem_oom,
+         "box_oom": box_oom,
          "usage": usage}))
     return 0
 

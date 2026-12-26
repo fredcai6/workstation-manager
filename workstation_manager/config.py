@@ -118,6 +118,16 @@ class Config:
     # requeued, lowest priority and newest first, so oomd need not act. 0 turns either off.
     mem_pressure_hold_pct: float = 10.0
     mem_pressure_stop_pct: float = 20.0
+    # Everything the queue starts (jobs, `ws run`, pytest) runs in this systemd slice, and
+    # the slice has a memory limit, so a wrong guess about one of them kills inside the
+    # slice, not a terminal, an agent or the desktop. The limit is what the rest of the box
+    # leaves: total less what is used outside the slice and a guard, and never more than
+    # total less queue_outside_mib. "" turns it off. Rationale, over 11-11..12-26: the queue
+    # never held over 46.6 GB, so the ceiling costs nothing; use outside it was 8 GB at the
+    # median but over 21 GB for 5% of the time, so a fixed limit would not protect the box.
+    queue_slice: str = "ws.slice"
+    queue_outside_mib: int = 11264
+    queue_guard_mib: int = 2048
     # What a pytest run asks for unless it says otherwise (WS_PYTEST_CORES /
     # WS_PYTEST_MEM, or -n N with xdist); -n auto asks for pytest_auto_cores.
     lease_cores: int = 1

@@ -21,6 +21,9 @@ log = logging.getLogger("workstation-manager")
 QUICK_EXIT_SECONDS = 30
 SAMPLE_SECONDS = 60
 ESTIMATE_SECONDS = 600           # how often run times are re-learned from the record
+MEM_USE_KEEP_DAYS = 60
+QUEUE_CAP_STEP_MIB = 256        # the shared limit is reset when it moves by this much
+QUEUE_CAP_ROOM_MIB = 512        # and never set closer than this to what is held
 SAMPLE_KEEP_DAYS = 180
 
 
@@ -83,6 +86,8 @@ class Daemon:
         # Memory pressure is read where systemd-oomd reads it (the whole box outside a user manager).
         self.pressure_cgroup = cpu.user_manager_cgroup()
         self.mem_used: dict = {}        # key -> MiB a running holder uses now
+        self.mem_held: dict = {}        # ... of which not file cache
+        self.queue_cap: Optional[int] = None    # the shared limit as last set (MiB)
         self.charged: dict = {}         # key -> MiB the scheduler counts for it, this tick
         self.seen_leases: dict = {}     # id -> granted lease, to record it once it ends
         # The hold runs from the owner's last assistant request, across restarts.
@@ -123,6 +128,10 @@ class Daemon:
             elif res["exit_code"] == 0:
                 self.store.update(job.id, status="done", ended_at=now, exit_code=0)
                 self.store.event(job.id, "done")
+            elif res.get("box_oom"):
+                self.store.update(job.id, status="queued", interruptions=job.interruptions + 1,
+                                  exit_code=res["exit_code"])
+                self.store.event(job.id, "killed because shared memory ran out, within its own limit; requeued")
             elif res.get("mem_oom"):
                 self.store.update(job.id, status="failed", ended_at=now,
                                   failures=job.failures + 1, exit_code=res["exit_code"])
@@ -196,11 +205,14 @@ class Daemon:
         busy = self.meter.sample()
         total, available = cpu.meminfo()
         unrealized = 0
-        self.mem_used = {}
+        self.mem_used, self.mem_held = {}, {}
+        in_containers = 0
         for j in active:
             if j.mem_mib:
-                used = (cpu.memory_current_mib(self._cgroup(j.unit)) or 0) \
-                    + cpu.container_memory_mib(runner.label(j))
+                boxed = cpu.container_memory_mib(runner.label(j))
+                in_containers += boxed
+                used = (cpu.memory_current_mib(self._cgroup(j.unit)) or 0) + boxed
+                self.mem_held[j.key] = (cpu.held_mib(self._cgroup(j.unit)) or 0) + boxed
                 unrealized += max(0, j.mem_mib - used)
                 self.mem_used[j.key] = used
         for l in leases:
@@ -212,20 +224,44 @@ class Daemon:
                 used = cpu.rss_mib(l.pid)
             unrealized += max(0, l.mem_mib - used)
             self.mem_used[l.key] = used or 0
+            held = cpu.held_mib(cg) if cg else None
+            self.mem_held[l.key] = used or 0 if held is None else held
             # What it has used, kept while it runs: its scope is gone once it ends.
             cpu_s, peak = cpu.cgroup_usage(cg) if cg else (None, None)
             u = self.lease_usage.setdefault(l.id, {})
             u["peak_mib"] = max(u.get("peak_mib") or 0, peak or used)
             if cpu_s is not None:
                 u["cpu_seconds"] = round(cpu_s, 1)
-        live = {j.unit for j in active} | {l.unit for l in leases if l.unit}
+        live = {j.unit for j in active} | {l.unit for l in leases if l.unit} | {self.cfg.queue_slice}
         self.cgroups = {u: p for u, p in self.cgroups.items() if u in live}
         return (scheduler.CpuView([c.cpus for c in self.cores], list(busy), self.cfg.reserve_cores,
                                    self.cfg.lease_reserve_cores,
                                    self.cfg.small_lane_cores, self.cfg.small_job_seconds),
                 scheduler.MemView(total, available, self.cfg.mem_margin_mib, unrealized,
                                   *cpu.memory_pressure(self.pressure_cgroup),
-                                  self.cfg.mem_pressure_hold_pct, self.cfg.mem_pressure_stop_pct))
+                                  self.cfg.mem_pressure_hold_pct, self.cfg.mem_pressure_stop_pct,
+                                  *self.limit_queue(total, available, in_containers)))
+
+    def limit_queue(self, total: int, available: int, in_containers: int):
+        """Set the shared memory limit on queue work to what the rest of the box leaves it:
+        (MiB it holds, MiB left to it; None without a limit). Jobs' containers run under
+        Docker, outside the slice, so what they hold comes off the limit."""
+        name = self.cfg.queue_slice
+        if not name:
+            return 0, None
+        held = cpu.held_mib(self._cgroup(name)) or 0
+        outside = max(0, total - available - held - in_containers)
+        left = total - in_containers - max(self.cfg.queue_outside_mib, outside + self.cfg.queue_guard_mib)
+        # A limit set below what is held would kill at once: the scheduler requeues a job
+        # instead, and the limit follows it down.
+        cap = max(left, held + QUEUE_CAP_ROOM_MIB)
+        if self.queue_cap is None or abs(cap - self.queue_cap) >= QUEUE_CAP_STEP_MIB:
+            try:
+                cpu.set_slice_memory(name, cap)
+                self.queue_cap = cap
+            except Exception:
+                log.exception("could not limit %s to %s MiB", name, cap)
+        return held, left
 
     def observe_pair(self) -> None:
         if self.pair_action and self.pair_action.is_alive():
@@ -473,7 +509,9 @@ class Daemon:
                                      "mem": {"total_mib": mem_view.total_mib,
                                              "available_mib": mem_view.available_mib,
                                              "margin_mib": mem_view.margin_mib,
-                                             "unrealized_mib": mem_view.unrealized_mib}})
+                                             "unrealized_mib": mem_view.unrealized_mib,
+                                             "queue_mib": mem_view.queue_mib,
+                                             "queue_cap_mib": mem_view.queue_cap_mib}})
 
     def _record_lease(self, lease, ended=None) -> None:
         self.seen_leases.pop(lease.id, None)
@@ -541,10 +579,14 @@ class Daemon:
             mem_unrealized_mib=view.mem.unrealized_mib if view.mem else None,
             mem_pressure=view.mem.pressure_some if view.mem else None,
             mem_pressure_full=view.mem.pressure_full if view.mem else None,
+            queue_mib=view.mem.queue_mib if view.mem else None,
+            queue_cap_mib=view.mem.queue_cap_mib if view.mem else None,
             vram_used_mib=view.vram_used_mib, gpu_busy_pct=busy, pair=view.pair, model=view.loaded,
             running=len(view.active), queued=len(view.queued), leases_held=len(held),
             leases_waiting=len(view.leases) - len(held), waiting_on=json.dumps(why) if why else None)
         self.store.prune_samples(now - SAMPLE_KEEP_DAYS * 86400)
+        self.store.record_mem_use(now, [(k, u, self.mem_held.get(k)) for k, u in self.mem_used.items()],
+                                  now - MEM_USE_KEEP_DAYS * 86400)
 
     def publish_page(self) -> None:
         if time.time() - self.page_at < self.cfg.page_seconds:

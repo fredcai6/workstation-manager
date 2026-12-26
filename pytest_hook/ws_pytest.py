@@ -77,7 +77,7 @@ def _acquire(config, cores=None) -> None:
     # A run that asked for more than the usual limit waits for its room, however long.
     limit = cfg.lease_wait_seconds if mem <= cfg.pytest_mem_max_mib else None
     got = wslease.acquire(cfg, "pytest", name, cores, mem, unit=unit, wait_limit=limit)
-    _hold_memory(unit, cap)     # with or without a lease
+    _hold_memory(unit, cap, cfg.queue_slice)     # with or without a lease
     if got is None:
         return
     wslease.enter(got)
@@ -86,14 +86,15 @@ def _acquire(config, cores=None) -> None:
         config.option.numprocesses = got.cores
 
 
-def _hold_memory(unit, cap_mib) -> None:
+def _hold_memory(unit, cap_mib, slice_) -> None:
     from workstation_manager import memcap
     from workstation_manager.runner import JOB_OOM_SCORE_ADJ
     try:
         memcap.enter(unit, cap_mib,
                      f"\nws: this pytest run hit its {cap_mib / 1024:.1f} GB memory limit and the kernel "
                      "killed it or part of it. Run it through the queue with the memory it needs, e.g.:\n"
-                     "ws:   ws run --mem 36G --expect 30m -- python -m pytest ...")
+                     "ws:   ws run --mem 36G --expect 30m -- python -m pytest ...",
+                     slice_=slice_)
         with open("/proc/self/oom_score_adj", "w") as f:    # killed before the desktop, like a job
             f.write(str(JOB_OOM_SCORE_ADJ))
     except Exception as exc:    # never fail a test run over its limit

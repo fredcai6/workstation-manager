@@ -1,5 +1,6 @@
 """Runner, proxy and daemon bookkeeping, without systemd, Docker or a GPU."""
 
+import dataclasses
 import http.client
 import http.server
 import json
@@ -384,8 +385,10 @@ class TestTickPublishesModelAndSamples(Tmp):
 
     def test_a_tick_that_swaps_the_model_never_reaches_docker(self):
         # loaded "dory-4b" is not the config's model, so this tick swaps the llm.
+        # The mock takes every subprocess call: the shared limit's systemctl is not the point here.
+        cfg = dataclasses.replace(self.cfg, queue_slice="")
         with mock.patch("workstation_manager.interactive.subprocess.run") as run:
-            d = daemon.Daemon(self.cfg, store=self.store)
+            d = daemon.Daemon(cfg, store=self.store)
             d.sample_at = 0
             with mock.patch("workstation_manager.interactive.state", return_value="up"), \
                     mock.patch("workstation_manager.interactive.loaded_model", return_value="dory-4b"), \

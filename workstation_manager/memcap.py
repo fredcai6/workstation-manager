@@ -6,6 +6,7 @@ The kernel kills without a word, so a small watcher stays in the scope and, once
 process is gone, says on its stderr that the limit was the reason.
 
 Run as a script, this file is that watcher: memcap.py PID SCOPE_CGROUP MESSAGE.
+MESSAGE is for the scope's own limit; a kill from further up gets its own words.
 Stdlib only and no package imports, so it starts in any venv.
 """
 
@@ -24,20 +25,25 @@ def _cgroup() -> str:
         return "/sys/fs/cgroup" + f.read().strip().split("::", 1)[1]
 
 
-def oom_kills(cgroup: str) -> int:
+SHARED = ("\nws: the kernel killed this run or part of it because the memory the queue shares ran out, "
+          "not at the run's own limit. Run it again.")
+
+
+def _count(path: str, key: str) -> int:
     try:
-        with open(cgroup + "/memory.events") as f:
-            return next(int(l.split()[1]) for l in f if l.startswith("oom_kill "))
+        with open(path) as f:
+            return next(int(l.split()[1]) for l in f if l.startswith(key + " "))
     except (OSError, StopIteration, ValueError):
         return 0
 
 
-def enter(unit: str, mem_mib: int, message: str, timeout: float = 5.0) -> str:
-    """Move this process into scope `unit`, limited to `mem_mib` with no swap; its cgroup.
+def enter(unit: str, mem_mib: int, message: str, slice_: str = "", timeout: float = 5.0) -> str:
+    """Move this process into scope `unit` (in `slice_`, if given), limited to `mem_mib` with no swap; its cgroup.
     Raises if that cannot be done."""
     r = subprocess.run(
         ["busctl", "--user", "call", *MANAGER, "StartTransientUnit", "ssa(sv)a(sa(sv))",
-         f"{unit}.scope", "fail", "5",
+         f"{unit}.scope", "fail", "6" if slice_ else "5",
+         *(("Slice", "s", slice_) if slice_ else ()),
          "PIDs", "au", "1", str(os.getpid()),
          "MemoryMax", "t", str(mem_mib * MIB),
          "MemorySwapMax", "t", "0",
@@ -66,8 +72,9 @@ def watch(pid: int, cgroup: str, message: str) -> None:
         pass                                    # gone already
     else:
         select.select([fd], [], [])
-    if oom_kills(cgroup):
-        print(message, file=sys.stderr, flush=True)
+    if _count(cgroup + "/memory.events", "oom_kill"):
+        own = _count(cgroup + "/memory.events.local", "oom")
+        print(message if own else SHARED, file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
