@@ -439,6 +439,7 @@ class TestEstimates(unittest.TestCase):
         self.head = cjob(1, cores=8)
 
     def go(self, later, active=None):
+        later = dataclasses.replace(later, submitted_at=10_000.0)   # just arrived: behind the head
         return run(hview(queued=[self.head, later], active=active or [self.busy], lease_reserve=2))
 
     def test_short_job_fills_the_gap(self):
@@ -473,6 +474,7 @@ class TestEstimates(unittest.TestCase):
         b = dataclasses.replace(cjob(2, cores=4), expect_seconds=600)
         c = cjob(3, cores=8)
         d = cjob(4, cores=8)
+        b, c, d = (dataclasses.replace(j, submitted_at=10_000.0) for j in (b, c, d))
         p = project(hview(queued=[a, b, c, d], active=[self.busy], lease_reserve=2), MARGIN)
         self.assertEqual(p["job:9"][1], 13_600.0)
         self.assertEqual(p["job:1"][:2], (13_600.0, 17_200.0))
