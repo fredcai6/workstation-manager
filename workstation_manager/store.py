@@ -83,6 +83,14 @@ CREATE TABLE IF NOT EXISTS chunk_marks (
     job_id INTEGER NOT NULL, at REAL NOT NULL, chunk INTEGER NOT NULL, chunks INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chunk_marks_job ON chunk_marks (job_id, at);
+-- What each running job and lease holds, once a minute: how its memory grows.
+CREATE TABLE IF NOT EXISTS mem_use (
+    at REAL NOT NULL, key TEXT NOT NULL,    -- "job:N" / "lease:N"
+    used_mib INTEGER,               -- with file cache, containers included
+    held_mib INTEGER                -- without it
+);
+CREATE INDEX IF NOT EXISTS mem_use_key ON mem_use (key, at);
+CREATE INDEX IF NOT EXISTS mem_use_at ON mem_use (at);
 -- The whole box once a minute, and what holds up each waiting job and lease.
 CREATE TABLE IF NOT EXISTS samples (
     at REAL NOT NULL,
@@ -103,7 +111,9 @@ JOB_COLUMNS = {"cores": "INTEGER NOT NULL DEFAULT 1", "mem_mib": "INTEGER NOT NU
 LEASE_COLUMNS = {"priority": "INTEGER NOT NULL DEFAULT 0", "expect_seconds": "INTEGER"}
 ATTEMPT_COLUMNS = {"expect_seconds": "INTEGER"}
 SAMPLE_COLUMNS = {"mem_pressure": "REAL",       # memory pressure "some", avg10 % (the hold signal)
-                  "mem_pressure_full": "REAL"}  # ... "full", avg10 % (the requeue signal)
+                  "mem_pressure_full": "REAL",  # ... "full", avg10 % (the requeue signal)
+                  "queue_mib": "INTEGER",       # what queue work holds under its shared limit
+                  "queue_cap_mib": "INTEGER"}   # what the rest of the box left it
 
 
 @dataclasses.dataclass
@@ -360,6 +370,11 @@ class Store:
         row = dict(at=at, **fields)
         self.db.execute(f"INSERT INTO samples ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                         tuple(row.values()))
+
+    def record_mem_use(self, at: float, rows, before: float) -> None:
+        """`rows` of (key, used MiB, held MiB); those older than `before` are dropped."""
+        self.db.executemany("INSERT INTO mem_use VALUES (?,?,?,?)", [(at, *r) for r in rows])
+        self.db.execute("DELETE FROM mem_use WHERE at<?", (before,))
 
     def prune_samples(self, before: float) -> None:
         self.db.execute("DELETE FROM samples WHERE at<?", (before,))

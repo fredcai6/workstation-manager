@@ -180,6 +180,18 @@ removed, say) counts as a failed attempt, not an interruption, so it is retried
   desktop) at 50% for 20 s. pytest runs are not held by it.
   Each minute's sample records both `some` (`samples.mem_pressure`) and `full`
   (`samples.mem_pressure_full`).
+- **Shared memory limit.** Jobs, `ws run` commands and pytest runs all run in one
+  systemd slice (`queue_slice`, `ws.slice`) with a memory limit of its own, on top of
+  each one's. The broker keeps that limit at what the rest of the box leaves: total less
+  what is used outside the queue and `queue_guard_mib` (2 GB), and at most total less
+  `queue_outside_mib` (11 GB). At 95% of it one job is requeued, chosen as above. If the
+  limit is reached first, the kernel kills inside the slice, not a terminal, an agent or
+  the desktop, and a job killed that way within its own limit is requeued, not failed.
+  Jobs' containers run under Docker, outside the slice: they keep their own `--memory`
+  cap, and what they hold comes off the shared limit. `ws status` and `samples`
+  (`queue_mib`, `queue_cap_mib`) show it.
+- **Memory over time.** `mem_use` records what each running job and lease holds, once a
+  minute, for 60 days.
 - **Order.** One queue holds jobs and `ws run` commands: highest `--priority` first
   (default 0; `ws priority ID N` changes a job's). Within a priority the highest
   `(waited + run time) / run time` goes first, on the typical run time learned from

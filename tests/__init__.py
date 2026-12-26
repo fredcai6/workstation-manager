@@ -8,7 +8,7 @@ recreated interactive-llm-1 from a worktree with no env file (Qwen defaults, an 
 ./models), and it crash-looped. Every compose call made under test fails instead.
 """
 
-from workstation_manager import interactive
+from workstation_manager import cpu, interactive
 
 
 def _refuse(*args, **kwargs):
@@ -17,3 +17,16 @@ def _refuse(*args, **kwargs):
 
 interactive._compose = _refuse
 interactive._service_compose = _refuse
+
+
+# Nor the memory limit on the machine's running jobs: a test broker may only limit a slice
+# of its own ("wstest..."); any other is left alone.
+_set_slice_memory = cpu.set_slice_memory
+
+
+def _own_slice_only(name, mib):
+    if name.startswith("wstest"):
+        _set_slice_memory(name, mib)
+
+
+cpu.set_slice_memory = _own_slice_only

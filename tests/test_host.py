@@ -594,6 +594,28 @@ class TestMemoryPressure(unittest.TestCase):
         self.assertEqual(self.stopped(run(hview(active=[j], avail=3 * GB))), [1])    # margin 8 GB
         self.assertEqual(self.stopped(run(hview(active=[j], avail=5 * GB))), [])
 
+    def test_a_nearly_full_shared_limit_requeues_one_job(self):
+        old = dataclasses.replace(cjob(1, status="running", cpus=[0, 12]), started_at=100.0)
+        new = dataclasses.replace(cjob(2, status="running", cpus=[6, 18]), started_at=200.0)
+
+        def at(queue, cap):
+            v = hview(active=[old, new])
+            v.mem.queue_mib, v.mem.queue_cap_mib = queue, cap
+            return run(v)
+        acts = at(39 * GB, 40 * GB)
+        self.assertEqual(self.stopped(acts), [2])
+        self.assertIn("queue work holds 39.0 GB of the 40.0 GB", acts[0][3])
+        self.assertEqual(self.stopped(at(30 * GB, 40 * GB)), [])
+        self.assertEqual(self.stopped(at(39 * GB, None)), [])
+        self.assertEqual(self.stopped(at(5 * GB, -GB)), [2])    # the rest of the box took it all
+
+    def test_new_work_must_fit_under_the_shared_limit(self):
+        v = hview(queued=[cjob(1, mem=8 * GB)])
+        v.mem.queue_mib, v.mem.queue_cap_mib = 20 * GB, 26 * GB
+        self.assertEqual(run(v), [])
+        v.mem.queue_cap_mib = 30 * GB
+        self.assertEqual(self.started(run(v)), [1])
+
     def test_off_when_unset(self):
         j = dataclasses.replace(cjob(1, status="running", cpus=[0, 12]), started_at=100.0)
         self.assertEqual(self.stopped(run(hview(active=[j], pressure=(90.0, 90.0)))), [])
@@ -619,6 +641,7 @@ class TestEnforcedPinning(unittest.TestCase):
         self.assertIn("AllowedCPUs=0,6,12,18", argv)
         self.assertIn(f"MemoryMax={j.mem_mib}M", argv)
         self.assertIn("OOMScoreAdjust=800", argv)      # killed before the desktop
+        self.assertIn("--slice=ws.slice", argv)        # under the shared limit
 
     def test_cpuset_enforced_reads_the_user_managers_controllers(self):
         from unittest.mock import patch

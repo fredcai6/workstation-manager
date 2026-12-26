@@ -28,7 +28,9 @@ class TestLive(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
         self.conf = d / "config.toml"
-        self.conf.write_text(f'state_dir = "{d / "state"}"\npage_dirs = []\nmem_margin_mib = 1024\n')
+        self.slice = f"wstest{os.getpid()}.slice"     # never the live queue's
+        self.conf.write_text(f'state_dir = "{d / "state"}"\npage_dirs = []\nmem_margin_mib = 1024\n'
+                             f'queue_slice = "{self.slice}"\n')
         self.env = dict(os.environ, WORKSTATION_MANAGER_CONFIG=str(self.conf), WS_EXPECT="1m")
         # The pytest lease this suite runs under sets the thread counts for its own core.
         for k in ("WS_JOB_ID", "WS_LEASE", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
@@ -60,6 +62,8 @@ class TestLive(unittest.TestCase):
             p.stop()
         for j in self.d.store.jobs():
             subprocess.run(["systemctl", "--user", "stop", j.unit], capture_output=True)
+        subprocess.run(["systemctl", "--user", "stop", self.slice], capture_output=True)
+        subprocess.run(["systemctl", "--user", "revert", self.slice], capture_output=True)
         self.tmp.cleanup()
 
     def ws(self, *args, **kw):
@@ -109,6 +113,49 @@ class TestLive(unittest.TestCase):
         self.assertEqual(len(leases), 1)
         self.assertEqual(leases[0].kind, "pytest")
         self.assertIsNotNone(leases[0].granted_at)
+
+    def limit(self, mib):
+        """Pin the shared limit, whatever the rest of the box is doing."""
+        from workstation_manager import cpu
+        self.d.limit_queue = lambda *a: (0, None)
+        time.sleep(1)                           # a tick already under way may still set its own
+        cpu.set_slice_memory(self.slice, mib)
+
+    GROW = "x = bytearray({0} * 1024 * 1024); x[::4096] = b'1' * len(x[::4096])"
+
+    def test_the_broker_limits_the_slice_and_records_memory(self):
+        r = self.ws("submit", "--mem", "400M", "--name", "steady", "--", sys.executable, "-c",
+                    self.GROW.format(200) + "; import time; time.sleep(4)")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        time.sleep(2.5)
+        shown = subprocess.run(["systemctl", "--user", "show", self.slice, "-p", "MemoryMax", "--value"],
+                               capture_output=True, text=True).stdout.strip()
+        self.assertEqual(int(shown) // (1024 * 1024), self.d.queue_cap)
+        self.assertLessEqual(self.d.queue_cap, self.d.store.get_kv("daemon")["mem"]["total_mib"] - 11264)
+        self.assertGreater(self.d.mem_held["job:1"], 190)
+        self.d.sample_at = 0
+        time.sleep(0.8)
+        held = [r[0] for r in self.d.store.db.execute("SELECT held_mib FROM mem_use WHERE key='job:1'")]
+        self.assertGreater(max(held), 190)
+        self.wait_job(1)
+
+    def test_a_job_killed_at_the_shared_limit_is_requeued_not_failed(self):
+        self.limit(300)
+        flag = Path(self.tmp.name) / "second"
+        # Over the shared limit the first time (within its own), small when it is run again.
+        r = self.ws("submit", "--mem", "2G", "--retries", "0", "--name", "victim", "--", sys.executable, "-c",
+                    f"import os; again = os.path.exists({str(flag)!r}); open({str(flag)!r}, 'w').close(); "
+                    f"n = 10 if again else 600; x = bytearray(n * 1024 * 1024); x[::4096] = b'1' * len(x[::4096])")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        j = self.wait_job(1)
+        self.assertEqual((j.status, j.failures, j.interruptions), ("done", 0, 1))
+        self.assertTrue(any("shared memory ran out" in e["what"] for e in self.d.store.events(0)))
+
+    def test_pytest_killed_at_the_shared_limit_says_so(self):
+        self.limit(300)
+        r = self.pytest_probe(self.HOG)
+        self.assertEqual(r.returncode, -9, r.stdout + r.stderr)
+        self.assertIn("not at the run's own limit", r.stderr)
 
     def pytest_probe(self, body, *args, **env):
         (Path(self.tmp.name) / "test_probe.py").write_text(body)

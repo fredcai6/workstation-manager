@@ -63,6 +63,8 @@ Rules, in order:
    of the last 10 s that work stalled on memory) is at `hold_pct` or more. At `stop_pct`
    ("full"), or with MemAvailable under half the margin, one running job is requeued,
    lowest priority then newest, one at a time, ahead of systemd-oomd (which SIGKILLs).
+   The same goes for the queue's shared limit, from QUEUE_FULL of it: requeued, a job
+   resumes; left to the kernel, whichever is largest is killed.
 """
 
 from __future__ import annotations
@@ -73,6 +75,7 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 from .store import Job, Lease
 
 CROWDED_GRACE_SECONDS = 10.0
+QUEUE_FULL = 0.95               # of the shared memory limit: one job makes way before the kernel kills
 
 # ("start_job", id[, cpus]) | ("grant_lease", id, cpus) | ("stop_job", id, reason) |
 # ("stop_pair",) | ("start_pair", model) | ("swap_model", model) | ("start_service", name) |
@@ -102,6 +105,8 @@ class MemView:
     pressure_full: Optional[float] = None   # ... all of it
     hold_pct: float = 0.0           # nothing queued starts at this "some" (0: off)
     stop_pct: float = 0.0           # one running job is requeued at this "full" (0: off)
+    queue_mib: int = 0              # what everything in the queue's shared limit holds now
+    queue_cap_mib: Optional[int] = None     # what the rest of the box leaves it (None: no limit)
 
 
 @dataclasses.dataclass
@@ -182,6 +187,8 @@ class Host:
             # each is capped at its declaration, and most peak near half of it.
             self.mem_room = min(self.mem_cap - self.mem_committed,
                                 self.mem.available_mib - self.mem.margin_mib)
+            if self.mem.queue_cap_mib is not None:
+                self.mem_room = min(self.mem_room, self.mem.queue_cap_mib - self.mem.queue_mib)
 
     def fits(self, h) -> bool:
         return self.shortfall(h) is None
@@ -457,7 +464,8 @@ def decide(v: View, margin_mib: int, vram: Union[int, Dict[str, int]], hold_minu
 
 
 def _pressure_stop(v: View) -> List[Action]:
-    """At the stop pressure, or with MemAvailable under half the margin, requeue one
+    """At the stop pressure, with MemAvailable under half the margin, or with the queue's
+    shared limit nearly full, requeue one
     running job: lowest priority, then newest (it has the least work to lose). One at a
     time: none while a job is still stopping, since its memory is not free yet."""
     m = v.mem
@@ -465,7 +473,8 @@ def _pressure_stop(v: View) -> List[Action]:
         return []
     full = m.pressure_full or 0
     low = m.available_mib < m.margin_mib / 2
-    if not ((m.stop_pct and full >= m.stop_pct) or low):
+    crowded = m.queue_cap_mib is not None and m.queue_mib >= QUEUE_FULL * m.queue_cap_mib
+    if not ((m.stop_pct and full >= m.stop_pct) or low or crowded):
         return []
     if any(j.status == "stopping" for j in v.active):
         return []
@@ -473,7 +482,9 @@ def _pressure_stop(v: View) -> List[Action]:
     if not running:
         return []
     j = min(running, key=lambda j: (j.priority, -(j.started_at or 0)))
-    note = f"memory pressure {full:.0f}%" if not low else f"{_gb(m.available_mib)} memory left"
+    note = f"{_gb(m.available_mib)} memory left" if low else \
+        f"queue work holds {_gb(m.queue_mib)} of the {_gb(max(0, m.queue_cap_mib))} left to it" if crowded else \
+        f"memory pressure {full:.0f}%"
     return [("stop_job", j.id, "requeue", f"requeue: {note}; it resumes when there is room")]
 
 

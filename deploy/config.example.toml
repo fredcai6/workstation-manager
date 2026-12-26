@@ -41,6 +41,11 @@
 # lease_cores = 1
 # lease_mem_mib = 2048
 # pytest_auto_cores = 4
+# The shared memory limit on all queue work: total less what is used outside it and a
+# guard, at most total less queue_outside_mib. queue_slice = "" turns it off.
+# queue_slice = "ws.slice"
+# queue_outside_mib = 11264
+# queue_guard_mib = 2048
 # The hard memory limit on a pytest run; WS_PYTEST_MEM raises it for one run.
 # pytest_mem_max_mib = 8192
 # A pytest run that has waited this long runs anyway, unpinned.

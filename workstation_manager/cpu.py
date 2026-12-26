@@ -142,6 +142,22 @@ def memory_current_mib(cgroup: Optional[Path]) -> Optional[int]:
         return None
 
 
+def held_mib(cgroup: Optional[Path]) -> Optional[int]:
+    """Memory a cgroup holds that the kernel cannot simply drop: all but its file cache."""
+    try:
+        stat = dict(l.split() for l in (cgroup / "memory.stat").read_text().splitlines())
+        cache = int(stat["active_file"]) + int(stat["inactive_file"])
+        return max(0, int((cgroup / "memory.current").read_text()) - cache) // (1024 * 1024)
+    except (OSError, TypeError, ValueError, KeyError):
+        return None
+
+
+def set_slice_memory(name: str, mib: int) -> None:
+    """Limit a slice of the user manager to `mib`, with no swap, until the next boot."""
+    subprocess.run(["systemctl", "--user", "set-property", "--runtime", name,
+                    f"MemoryMax={mib}M", "MemorySwapMax=0"], check=True, capture_output=True, text=True)
+
+
 def rss_mib(pid: int) -> int:
     try:
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
@@ -152,17 +168,22 @@ def rss_mib(pid: int) -> int:
     return 0
 
 
-def own_oom_kills() -> int:
-    """oom_kill count of the cgroup this process runs in (0 if unreadable)."""
-    try:
-        cg = Path("/proc/self/cgroup").read_text().strip().split("::", 1)[1]
-        for line in Path("/sys/fs/cgroup" + cg + "/memory.events").read_text().splitlines():
-            k, v = line.split()
-            if k == "oom_kill":
-                return int(v)
-    except (OSError, IndexError, ValueError):
-        pass
-    return 0
+def own_oom() -> Tuple[int, int]:
+    """(processes the kernel killed for memory in this process's cgroup, times the cgroup's
+    own limit was the reason). A kill with no such time came from further up: the queue's
+    shared limit, or the whole box running out."""
+    out = []
+    for name, key in (("memory.events", "oom_kill"), ("memory.events.local", "oom")):
+        n = 0
+        try:
+            for line in (own_cgroup() / name).read_text().splitlines():
+                k, v = line.split()
+                if k == key:
+                    n = int(v)
+        except (OSError, TypeError, ValueError):
+            pass
+        out.append(n)
+    return out[0], out[1]
 
 
 def pin_process(cpus: Iterable[int], pid: int = 0) -> None:

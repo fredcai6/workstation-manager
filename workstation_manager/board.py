@@ -138,7 +138,9 @@ def host_summary(s: Dict[str, Any]) -> Dict[str, Any]:
     if mem.get("total_mib") and mem.get("available_mib") is not None:
         margin = mem.get("margin_mib") or 0
         # As the scheduler sees it: the declared budget and what is measured.
-        room = max(0, min(mem["total_mib"] - margin - declared, mem["available_mib"] - margin))
+        room = max(0, min(mem["total_mib"] - margin - declared, mem["available_mib"] - margin,
+                          *([mem["queue_cap_mib"] - (mem.get("queue_mib") or 0)]
+                            if mem.get("queue_cap_mib") is not None else [])))
     return {
         "mem_room_mib": room,
         "cores": len(holders),
@@ -206,6 +208,10 @@ def render_text(s: Dict[str, Any]) -> str:
         out.append(f"  Memory: {h['mem_available_mib'] / 1024:.1f} GB available of "
                    f"{h['mem_total_mib'] / 1024:.1f}; {h['mem_declared_mib'] / 1024:.1f} GB declared by holders"
                    + (f"; room for new work {h['mem_room_mib'] / 1024:.1f} GB" if h.get("mem_room_mib") is not None else ""))
+        m = b.get("mem") or {}
+        if m.get("queue_cap_mib") is not None:
+            out.append(f"  Shared limit on queue work: holds {(m.get('queue_mib') or 0) / 1024:.1f} of "
+                       f"{max(0, m['queue_cap_mib']) / 1024:.1f} GB the rest of the box leaves it")
     fast = [l for l in s.get("leases", ()) if l.get("fast")]
     if fast:
         out.append("  pytest (the fast lane):")
