@@ -50,7 +50,8 @@ def snapshot(cfg: Config, store: Store, now: float = None) -> Dict[str, Any]:
 def queue_view(store: Store) -> List[Dict[str, Any]]:
     """The queue as the scheduler orders it: jobs and waiting `ws run` commands."""
     from .scheduler import queue_order
-    items = queue_order(store.jobs(("queued",)) + [l for l in store.leases(("waiting",)) if not l.fast])
+    items = queue_order(store.jobs(("queued",)) + [l for l in store.leases(("waiting",)) if not l.fast],
+                        time.time(), (store.get_kv("daemon") or {}).get("estimates"))
     out = []
     for h in items:
         if hasattr(h, "submitted_at"):

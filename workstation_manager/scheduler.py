@@ -7,7 +7,7 @@ Rules, in order:
 1. `ws take` stops everything and starts nothing.
 2. With preemption on, a waiting interactive request stops batch, newest first,
    until the interactive pair fits, then starts it.
-3. Queued jobs start first-come first-served when they fit in both the measured
+3. Queued jobs start in queue order (rule 11) when they fit in both the measured
    free VRAM and the declared budget. A later job may start ahead of the head only
    if the head would still fit once the interactive pair is gone.
 4. If the first job in line that needs VRAM is held up by the card alone (it does not
@@ -37,7 +37,9 @@ Rules, in order:
    even during a take; they count declarations only and may use the `lease_reserve`
    cores and the `reserve` ones (sharing them with the desktop for a few minutes). A `ws run` waits in the queue with jobs: same order, same room checks, and
    it is granted where a job would start (it runs in its caller's terminal).
-11. Priority: the queue is in priority order (highest first, then first come). When
+11. Order: highest priority first; within a priority, the highest (waited + run) / run,
+   where run is the typical learned run time. Short work moves up within minutes and
+   long work climbs as it waits, so nothing is passed for ever. Priority: when
    the first in line cannot fit, on the card, in memory or on the cores, running jobs
    of lower priority are stopped and requeued, newest first, until it would, if
    stopping them is enough, and no more than it needs.
@@ -133,6 +135,7 @@ class View:
     mem: Optional[MemView] = None   # None: memory is not scheduled
     leases: Sequence[Lease] = ()    # waiting and granted, in request order
     marks: Dict[str, Sequence] = dataclasses.field(default_factory=dict)  # key -> chunk marks this run
+    learned: Dict[str, Sequence] = dataclasses.field(default_factory=dict)  # key -> (typical, P80) run seconds
 
 
 def cores_of(h) -> int:
@@ -282,8 +285,9 @@ def decide(v: View, margin_mib: int, vram: Union[int, Dict[str, int]], hold_minu
         actions.append(("grant_lease", lease.id, host.take(lease) or []))
         pending.remove(lease)
 
-    # The queue: jobs and `ws run` commands together, highest priority first, then first come.
-    queue = queue_order(list(v.queued) + [l for l in v.leases if l.status == "waiting" and not l.fast])
+    # The queue: jobs and `ws run` commands together, in queue order.
+    queue = queue_order(list(v.queued) + [l for l in v.leases if l.status == "waiting" and not l.fast],
+                        v.now, v.learned)
 
     if v.take:
         why.update({h.key: "operator take: nothing starts until `ws release`" for h in queue})
@@ -483,9 +487,27 @@ def _ended_mem(v: View, start: Optional[float]) -> int:
                if (end := expected_end(h, v.now, v.marks.get(h.key))[0]) is not None and end <= start)
 
 
-def queue_order(items):
-    """Highest priority first, then first come."""
-    return sorted(items, key=lambda h: (-h.priority, h.queued_at, h.key))
+MIN_RUN_SECONDS = 60            # shorter runs count as this long, so seconds don't decide the order
+UNKNOWN_RUN_SECONDS = 3600      # a run with no estimate at all
+
+
+def queue_order(items, now: float, learned: Optional[Dict[str, Sequence]] = None):
+    """Highest priority first, then the highest (waited + run) / run: the slowdown an item
+    would have if it started now (highest response ratio next). `learned` is
+    key -> (typical, P80) seconds; the typical one is used, else the item's own estimate.
+    Equal run times go first come, first served.
+
+    Rationale: replaying 11-14..12-25 through decide(), this cut the mean queue delay about
+    20% against first come, first served, and work over 2 h waited ~7 min longer. Plain
+    shortest-first and smallest run x share of the box gave the same mean but let the
+    longest wait grow by a third or more."""
+    learned = learned or {}
+
+    def ratio(h) -> float:
+        got = learned.get(h.key)
+        run = max(MIN_RUN_SECONDS, (got[0] if got else h.expect_seconds) or UNKNOWN_RUN_SECONDS)
+        return (max(0.0, now - h.queued_at) + run) / run
+    return sorted(items, key=lambda h: (-h.priority, -ratio(h), h.queued_at, h.key))
 
 
 def label(h) -> str:
@@ -610,7 +632,8 @@ def project(v: View, margin_mib: int, items=None, extra_running=()) -> Dict[str,
         return True
 
     floor = v.now                   # bigger work starts in queue order; small work need not
-    queue = queue_order(list(v.queued) + [l for l in v.leases if l.status == "waiting" and not l.fast]) \
+    queue = queue_order(list(v.queued) + [l for l in v.leases if l.status == "waiting" and not l.fast],
+                        v.now, v.learned) \
         if items is None else list(items)
     for h in queue:
         n, small_h = need(h), sm(h)

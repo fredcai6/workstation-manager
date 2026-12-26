@@ -115,7 +115,8 @@ def ahead(store: Store, lease: Lease) -> str:
     else:
         # A `ws run` waits in the queue it shares with jobs.
         from .scheduler import queue_order
-        q = queue_order(store.jobs(("queued",)) + [l for l in store.leases(("waiting",)) if not l.fast])
+        q = queue_order(store.jobs(("queued",)) + [l for l in store.leases(("waiting",)) if not l.fast],
+                        time.time(), (store.get_kv("daemon") or {}).get("estimates"))
         n = next((i for i, h in enumerate(q) if h.key == lease.key), 0)
         if n:
             bits.append(f"{n} ahead of it in the queue")
