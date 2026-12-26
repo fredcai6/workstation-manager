@@ -172,6 +172,7 @@ class TestLive(unittest.TestCase):
         r = self.pytest_probe(self.HOG)
         self.assertEqual(r.returncode, -9, r.stdout + r.stderr)
         self.assertIn("hit its 0.3 GB memory limit", r.stderr)
+        self.assertIn("Make the test smaller", r.stderr)
         self.assertIn("ws run --mem", r.stderr)
         deadline = time.time() + 10             # the broker sees the process gone
         while self.d.store.leases(("granted",)) and time.time() < deadline:
