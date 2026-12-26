@@ -123,6 +123,11 @@ class Config:
     lease_cores: int = 1
     lease_mem_mib: int = 2048
     pytest_auto_cores: int = 4
+    # The hard limit on a pytest run (WS_PYTEST_MEM raises it). What a run uses above its
+    # declaration is counted as it grows. Rationale: all nine box-wide OOM kills checked
+    # (11-16, 12-22..24) had a pytest far past its 2 GB (up to 35 GB) running. Of 1,689 runs,
+    # 523 peaked over 2 GB but 51 over 8 GB: the declaration itself would be too tight a limit.
+    pytest_mem_max_mib: int = 8192
     # A pytest run that has waited this long runs anyway, unpinned, and says so.
     lease_wait_seconds: float = 900.0
 

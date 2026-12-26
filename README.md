@@ -83,8 +83,13 @@ with the run.
   After `lease_wait_seconds` (15 min) it runs anyway, unpinned, and says so. When
   the broker is not running it runs unpinned at once.
 - No lease is taken for `--collect-only`, `--help`, xdist workers, runs inside a
-  job or lease, or with `WS_PYTEST=0` or `-p no:ws_pytest`. Memory is declared for
-  accounting only.
+  job or lease, or with `WS_PYTEST=0` or `-p no:ws_pytest`.
+- Each run is held to `pytest_mem_max_mib` (8 GB), or to `WS_PYTEST_MEM` if that is
+  more, by a systemd scope of its own (`ws-pytest-PID`). Past it the kernel kills
+  inside the run, and the run says so. What it uses above its declaration is counted
+  as it grows. Tests should be far smaller. A validation run that needs full history
+  is marked `slow`, skipped by default, and run through the queue:
+  `ws run --mem SIZE --expect TIME -- python -m pytest -m slow ...`.
 
 ### The job contract
 
@@ -261,6 +266,7 @@ biasing vocabulary (~1.8k tokens for 4,000 characters); the worst case measured 
 | `workstation_manager/cpu.py` | core topology, the load meter, memory, pinning |
 | `workstation_manager/lease.py` | leases: what `ws run` and the pytest hook wait for |
 | `pytest_hook/ws_pytest.py` | the pytest plugin |
+| `workstation_manager/memcap.py` | the memory limit on a pytest run |
 | `workstation_manager/proxy.py` | the :8005/:8006 front door |
 | `workstation_manager/runner.py` | jobs as transient systemd user units (`ws-job-N`) |
 | `workstation_manager/board.py`, `page.py` | broker state for `ws status` and the status page |

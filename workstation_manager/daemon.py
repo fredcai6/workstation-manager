@@ -507,6 +507,10 @@ class Daemon:
                 if charge < h.mem_mib:
                     self.charged[h.key] = charge
                     h = dataclasses.replace(h, mem_mib=charge)
+            # A pytest may use more than it declared, up to its limit: count what it uses.
+            elif getattr(h, "fast", False) and self.mem_used.get(h.key, 0) > h.mem_mib:
+                self.charged[h.key] = self.mem_used[h.key]
+                h = dataclasses.replace(h, mem_mib=self.mem_used[h.key])
             out.append(h)
         return out
 
