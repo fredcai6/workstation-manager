@@ -533,6 +533,22 @@ class TestPriorityAcrossResources(unittest.TestCase):
         small = held(5, 1, mem=12 * GB)
         self.assertEqual(self.go([self.hot(mem=16 * GB)], [small], avail=10 * GB), [])
 
+    def test_a_job_that_holds_little_is_not_stopped_for_memory(self):
+        # kalshi-history-backfill: 8 GB declared, 50 MB held, and 24.6 GB free for a 30 GB
+        # job. Stopping it frees nothing, and it would only be let back in.
+        low = held(5, 1, mem=8 * GB)
+        hot = self.hot(mem=30 * GB)
+        free = dict(avail=32 * GB + 600)
+        self.assertEqual(self.go([hot], [low], mem_held={"job:5": 50}, **free), [])
+        # Once it holds enough that stopping it lets the other in, it goes.
+        self.assertEqual(self.go([hot], [low], mem_held={"job:5": 7 * GB}, **free),
+                         [("stop_job", 5, "requeue")])
+
+    def test_a_job_on_the_small_lane_is_not_stopped_for_its_cores(self):
+        # 10 cores to hand out, 2 of them the small lane's: 9 never fit, lane job or not.
+        low = held(5, 2, expect=60)
+        self.assertEqual(self.go([self.hot(cores=9)], [low], lane=2, small_s=600.0), [])
+
     def test_stopping_jobs_count_as_gone(self):
         low = dataclasses.replace(held(5, 1, mem=40 * GB), status="stopping")
         self.assertEqual(self.go([self.hot(mem=16 * GB)], [low]), [])
