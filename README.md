@@ -31,11 +31,13 @@ ws take / ws release                  operator override: stop everything / resum
 `--expect` is how long it should run (2h, 90m, 1h30m; required, or set `WS_EXPECT`,
 which launcher scripts pass through). Guess; the broker corrects it. It learns from
 finished runs how far off guesses are (`workstation_manager/estimates.py`): overall,
-by where the work runs from, by its name and name stem, by the size of the guess, and
-by how loaded the box is, each shrunk toward the overall when its record is thin. It
+by where the work runs from, by its name and name stem, by the size of the guess (up to
+4 h; longer ones are corrected like a 4 h one), and by how loaded the box is, each shrunk toward the overall when its record is thin. It
 schedules on the learned upper time (P80). Once a job has run three chunks, its
-forecast blends that estimate with its chunk pace this run, by how far along it is: all
-estimate at the start, all pace by the end. The chunks left are taken at the average
+forecast blends that estimate with its chunk pace this run, each weighted by how well
+it is known: the estimate at first, nearly all pace once a good part of the chunks have
+passed. When the chunk count goes back (a second list of work), the pace starts over on
+the new list. The chunks left are taken at the average
 pace so far, or slower if a straight line through the chunk times says they are getting
 longer, never quicker. The page shows the time left on that forecast. On the
 11-12 record that cut the median error of later runs from 3.6x to 2.7x, and 78% of

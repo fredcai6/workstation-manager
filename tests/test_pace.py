@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from workstation_manager import estimates
 from workstation_manager.scheduler import expected_end, paced_seconds
 from workstation_manager.store import Store
 
@@ -18,11 +19,27 @@ def job(expect=None, started=0.0):
 
 
 class TestPace(unittest.TestCase):
-    def test_steady_chunks_meet_the_estimate_halfway_at_half_done(self):
+    def test_steady_chunks_mostly_outweigh_the_estimate_at_half_done(self):
         m = marks([10.0 * i for i in range(51)])            # chunks 1..51, 10 s each
         self.assertEqual(paced_seconds(m, 500.0), (1000.0, 0.5))
         end, over = expected_end(job(3000), 500.0, m)
-        self.assertEqual((end, over), (0.5 * 3000 + 0.5 * 1000, False))
+        self.assertFalse(over)
+        self.assertGreater(end, 1000)
+        self.assertLess(end, 1250)
+
+    def test_a_wild_estimate_is_let_go(self):
+        # Planned 1,800 h, really 1000 s: nine tenths through, the forecast is about right.
+        m = marks([10.0 * i for i in range(91)])
+        self.assertLess(expected_end(job(1800 * 3600), 900.0, m)[0], 1100)
+
+    def test_a_second_list_of_chunks_is_timed_on_its_own(self):
+        # lgb-rain-replay: 3983 quick chunks in 30 min, then 408 slow ones, 330 of them done.
+        quick = [(0.45 * c, c, 3983) for c in range(100, 3984, 100)]
+        slow = [(2000.0 + 27.0 * c, c, 408) for c in range(10, 331, 10)]
+        now = slow[-1][0]
+        end, over = expected_end(job(12600), now, quick + slow)
+        self.assertFalse(over)
+        self.assertLess(abs(end - now - 79 * 27.0), 600)
 
     def test_too_few_chunks_keep_the_estimate(self):
         self.assertIsNone(paced_seconds(marks([0.0, 10.0, 20.0]), 20.0))
@@ -62,7 +79,19 @@ class TestPace(unittest.TestCase):
 
     def test_past_the_blend_is_past_its_estimate(self):
         m = marks([0.0, 10.0, 20.0, 30.0], total=4)
-        self.assertEqual(expected_end(job(10), 500.0, m)[1], True)
+        self.assertEqual(expected_end(job(10), 500.0, m), (510.0, True))   # one more chunk
+
+
+class TestLongGuesses(unittest.TestCase):
+    def test_the_correction_levels_off_for_long_guesses(self):
+        # Short guesses run far under, 2-4 h ones about on time: a 90 h guess stays near 90 h.
+        runs = [estimates.Run(f"r{i}", f"/w{i}", g, g * ratio)
+                for i, (g, ratio) in enumerate([(600, 0.05), (1800, 0.15), (3600, 0.3),
+                                                (7200, 0.6), (14400, 0.8)] * 40)]
+        m = estimates.fit(runs)
+        typical, _ = estimates.predict(m, "new", "/new", 90 * 3600, None)
+        self.assertLess(typical, 1.5 * 90 * 3600)
+        self.assertGreater(typical, 0.4 * 90 * 3600)
 
 
 class TestMarks(unittest.TestCase):

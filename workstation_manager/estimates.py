@@ -7,7 +7,10 @@ on the log of actual / guessed:
                            + a[where] + b[stem] + c[name] + e
 
 - mu: how far off guesses are overall (on 11-12, runs took a median 0.31x their guess).
-- gamma: long guesses are padded more than short ones (gamma < 0 shrinks them more).
+- gamma: how the correction changes with the size of the guess, up to GUESS_KNEE. Short
+  guesses are mostly floors on quick runs (a median 0.05x under 15 min, 0.6x from 2 h);
+  past the knee the ratio levels off, so the slope stops there. Without it, a 90 h guess
+  was planned at 1,767 h (kalshi-history-backfill, 2026-12-30).
 - load: cores busy on the box during the run (held plus unmanaged, 0-12), from the
   per-minute samples; busy boxes run memory-bound work slower.
 - where: the directory the work runs from (its script's, else its cwd); stem: the name
@@ -31,6 +34,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 SHRINK = 3.0            # pseudo-runs at zero effect per group
 Z80 = 0.8416            # standard normal 80th percentile
 MIN_RUNS = 5            # below this, guesses are used as given
+GUESS_KNEE = 4 * 3600.0 # guesses past this are corrected like one this long
 PASSES = 4              # backfitting sweeps
 
 
@@ -83,14 +87,18 @@ def _levels(r: Run) -> Dict[str, str]:
     return {"where": r.where, "stem": stem(r.name), "name": r.name}
 
 
+def _log_guess(base: float) -> float:
+    return math.log(min(base, GUESS_KNEE))
+
+
 def _fit(y, base, load, lv, guess_slope=True):
     """Backfitted shrunken means on y = log(observed / base): an overall shift, slopes on
     load (None: none) and on log base, and effects by where, stem and name."""
     loads = [v for v in load if v is not None]
     load_mean = sum(loads) / len(loads) if loads else 0.0
     x = [(v - load_mean) if v is not None else 0.0 for v in load]
-    guess_mean = sum(math.log(b) for b in base) / len(base)
-    g = [math.log(b) - guess_mean for b in base]
+    guess_mean = sum(_log_guess(b) for b in base) / len(base)
+    g = [_log_guess(b) - guess_mean for b in base]
     effects: Dict[str, Dict[str, Tuple[float, int]]] = {k: {} for k in ("where", "stem", "name")}
     mu = beta = gamma = 0.0
     eff = lambda i, skip=None: sum(effects[k].get(lv[i][k], (0.0, 0))[0] for k in effects if k != skip)
@@ -137,7 +145,7 @@ def _mean(m: Model, name: str, where: str, base: float) -> Tuple[float, int]:
     """The model's log prediction for a run (without load), and how many runs of its
     name or stem it has seen."""
     lv = {"where": where, "stem": stem(name), "name": name}
-    mean = math.log(base) + m.mu + m.gamma * (math.log(base) - m.guess_mean) \
+    mean = math.log(base) + m.mu + m.gamma * (_log_guess(base) - m.guess_mean) \
         + sum(m.effects[k].get(g, (0.0, 0))[0] for k, g in lv.items())
     known = max(m.effects["name"].get(name, (0, 0))[1], m.effects["stem"].get(lv["stem"], (0, 0))[1])
     return mean, known
