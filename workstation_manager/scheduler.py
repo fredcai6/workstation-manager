@@ -69,6 +69,7 @@ Rules, in order:
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import math
 from typing import Dict, List, Optional, Sequence, Tuple, Union
@@ -142,6 +143,7 @@ class View:
     leases: Sequence[Lease] = ()    # waiting and granted, in request order
     marks: Dict[str, Sequence] = dataclasses.field(default_factory=dict)  # key -> chunk marks this run
     learned: Dict[str, Sequence] = dataclasses.field(default_factory=dict)  # key -> (typical, P80) run seconds
+    mem_held: Dict[str, int] = dataclasses.field(default_factory=dict)  # key -> MiB a holder really holds
 
 
 def cores_of(h) -> int:
@@ -186,10 +188,13 @@ class Host:
             # Declarations must fit the budget, and the new one must fit what is free now.
             # Memory running holders declared but have not used is not held back as well:
             # each is capped at its declaration, and most peak near half of it.
-            self.mem_room = min(self.mem_cap - self.mem_committed,
-                                self.mem.available_mib - self.mem.margin_mib)
+            self.mem_free = self.mem.available_mib - self.mem.margin_mib    # measured
             if self.mem.queue_cap_mib is not None:
-                self.mem_room = min(self.mem_room, self.mem.queue_cap_mib - self.mem.queue_mib)
+                self.mem_free = min(self.mem_free, self.mem.queue_cap_mib - self.mem.queue_mib)
+
+    @property
+    def mem_room(self) -> float:
+        return min(self.mem_cap - self.mem_committed, self.mem_free)
 
     def fits(self, h) -> bool:
         return self.shortfall(h) is None
@@ -252,7 +257,7 @@ class Host:
             self.fast_cores += h.cores
         self.mem_committed += h.mem_mib
         if self.mem:
-            self.mem_room -= h.mem_mib
+            self.mem_free -= h.mem_mib
         if not self.cpu:
             return None
         if not cores_of(h):
@@ -262,6 +267,21 @@ class Host:
         got = free[:h.cores]
         self.assigned.update(got)
         return sorted(c for i in got for c in self.cpu.cores[i])
+
+
+    def without(self, holders, used: Dict[str, int]) -> "Host":
+        """The host once `holders` are gone. Each gives back the cores and memory it
+        declared, but only the memory it really holds (`used`; its declaration where that
+        is not known) becomes free to use."""
+        out = copy.copy(self)
+        for h in holders:
+            out.cores_committed -= cores_of(h)
+            if is_small(h, self.cpu):
+                out.small_cores -= cores_of(h)
+            out.mem_committed -= h.mem_mib
+            if self.mem:
+                out.mem_free += used.get(h.key, h.mem_mib)
+        return out
 
 
 def decide(v: View, margin_mib: int, vram: Union[int, Dict[str, int]], hold_minutes: float,
@@ -719,34 +739,34 @@ def _overrun_stops(v: View, first, host: "Host", vram_room: int, why: Dict[str, 
 def _make_room(v: View, first, host: "Host", vram_room: int, gone=frozenset()) -> List[Action]:
     """Stop lower-priority running jobs, newest first, so `first` fits on the card, in
     memory and on the cores. Jobs already stopping (or in `gone`, stopped this tick)
-    count as freed. Stops no more than it needs: one that `first` would fit without is dropped."""
-    # Room `first` sees on each resource: VRAM, memory, cores.
-    room = [vram_room,
-            host.mem_room if host.mem else 10 ** 9,
-            host.core_room(first) if host.cpu else 10 ** 6]
-    need = [first.vram_mib, first.mem_mib if host.mem else 0, cores_of(first) if host.cpu else 0]
-    held = lambda j: [j.vram_mib, j.mem_mib if host.mem else 0, cores_of(j) if host.cpu else 0]
-    for j in v.active:
-        if j.status == "stopping" or j.id in gone:
-            room = [r + h for r, h in zip(room, held(j))]
-    short = lambda: [n > r for n, r in zip(need, room)]
-    if not any(short()):
-        return []
+    count as freed. Stops no more than it needs: one that `first` would fit without is dropped.
+
+    Whether it fits is asked of the host as it would be without them, by the rules `first`
+    must pass to start. Rationale: until 2027-01-02 a stopped job was counted as freeing all
+    the memory it declared. One that had just started held almost none, so `first` still did
+    not fit, the job was let back in, and was stopped again a few seconds later
+    (kalshi-history-backfill: 497 times)."""
+    going = [j for j in v.active if j.status == "stopping" or j.id in gone]
+
+    def fits(stops) -> bool:
+        out = going + stops
+        h = host.without(out, v.mem_held)
+        return (first.vram_mib <= vram_room + sum(j.vram_mib for j in out)
+                and (not h.mem or first.mem_mib <= h.mem_room)
+                and (not h.cpu or cores_of(first) <= h.core_room(first)))
+
     below = [j for j in v.active if j.status == "running" and j.id not in gone
              and j.priority < first.priority]
-    total = [r + sum(held(j)[k] for j in below) for k, r in enumerate(room)]
-    if any(n > t for n, t in zip(need, total)):
-        return []  # stopping them would not be enough
-    stops = []
+    if fits([]) or not fits(below):     # no need, or stopping them would not be enough
+        return []
+    stops: List[Job] = []
     for j in sorted(below, key=lambda j: j.started_at or 0, reverse=True):
-        if not any(short()):
-            break
         stops.append(j)
-        room = [r + h for r, h in zip(room, held(j))]
+        if fits(stops):
+            break
     # Keep only the stops it needs: a newer small job passed on the way is spared.
     for j in list(stops):
-        less = [r - h for r, h in zip(room, held(j))]
-        if all(n <= r for n, r in zip(need, less)):
-            stops.remove(j)
-            room = less
+        less = [k for k in stops if k is not j]
+        if fits(less):
+            stops = less
     return [("stop_job", j.id, "requeue") for j in stops]
